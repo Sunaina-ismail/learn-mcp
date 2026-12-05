@@ -1,0 +1,4 @@
+# Local development secrets for learn-mcp-step-04.
+# Copy this file to .dev.vars and replace with a random 32+ byte secret.
+# Never commit .dev.vars. Set production secret with: npx wrangler secret put BETTER_AUTH_SECRET
+BETTER_AUTH_SECRET=replace-with-random-32-byte-hex-secret
