@@ -1,0 +1,36 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "learn-mcp-step-08",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-29",
+  "ai": {
+    "binding": "AI"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "learn-mcp-step-08-auth",
+      "database_id": "a18df5fb-bcc8-4ae2-9aa9-bff0efede36d",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "TENANT_KV",
+      "id": "9f735a3f2f84423989bac226c67d9024"
+    }
+  ],
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      "id": "7ea2e44a71cd4af9a3ded21e567a0d09"
+    },
+    {
+      "binding": "HYPERDRIVE_ENTERPRISE",
+      "id": "f7d1f99afe914521a6a1a7637cde1787"
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}
