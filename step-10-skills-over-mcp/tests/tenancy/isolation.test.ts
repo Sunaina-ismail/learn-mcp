@@ -1,0 +1,851 @@
+import { env, SELF } from "cloudflare:test";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import initSql from "../../migrations/0001_init.sql?raw";
+import { forTenant } from "../../src/db";
+import { cosineSimilarity } from "../../src/embeddings";
+import {
+  createTenantEnvelope,
+  tenantKey,
+  tenantObjectName,
+} from "../../src/tenant";
+
+interface MockOrderRow {
+  org_id: string;
+  order_id: string;
+  order_date: string;
+  status: string;
+  customer_id: string;
+  customer_name: string;
+  city: string;
+  line_items: number;
+  total_units: number;
+  total_usd: number;
+}
+
+const state = {
+  sharedOrgId: "",
+  enterpriseOrgId: "",
+  routedConnections: [] as string[],
+  sharedOrders: [] as MockOrderRow[],
+  enterpriseOrders: [] as MockOrderRow[],
+  sharedPolicies: [] as Array<{
+    org_id: string;
+    document_id: string;
+    title: string;
+    line: number;
+    content: string;
+    embedding: number[];
+  }>,
+  enterprisePolicies: [] as Array<{
+    org_id: string;
+    document_id: string;
+    title: string;
+    line: number;
+    content: string;
+    embedding: number[];
+  }>,
+  settingsByOrg: new Map<
+    string,
+    { currency: string; fiscal_year_start_month: number; sales_threshold_cents: number }
+  >(),
+  playbooksByOrg: new Map<
+    string,
+    {
+      sales_targets: string;
+      product_terms: string;
+      sign_off_steps: string;
+      version: number;
+      updated_by: string;
+      updated_at: string;
+    }
+  >(),
+};
+
+vi.mock("pg", () => {
+  class MockPgClient {
+    private connStr: string;
+    private currentTenantId: string | null = null;
+
+    constructor(config: { connectionString: string }) {
+      this.connStr = config.connectionString;
+      state.routedConnections.push(config.connectionString);
+    }
+
+    on(_event: string, _listener: (...args: unknown[]) => void): this {
+      return this;
+    }
+
+    async connect(): Promise<void> {}
+    async end(): Promise<void> {}
+
+    private rowsForDb(): MockOrderRow[] {
+      return this.connStr.includes("/stockroom_enterprise")
+        ? state.enterpriseOrders
+        : state.sharedOrders;
+    }
+
+    private policiesForDb() {
+      return this.connStr.includes("/stockroom_enterprise")
+        ? state.enterprisePolicies
+        : state.sharedPolicies;
+    }
+
+    async query(sql: string, params: unknown[] = []) {
+      const normalized = sql.replace(/\s+/g, " ").trim();
+
+      if (normalized === "BEGIN" || normalized === "COMMIT" || normalized === "ROLLBACK") {
+        if (normalized !== "BEGIN") this.currentTenantId = null;
+        return { rows: [], rowCount: 0 };
+      }
+
+      if (normalized.startsWith("SELECT set_config('app.tenant_id'")) {
+        this.currentTenantId = String(params[0] ?? "");
+        return { rows: [{ set_config: this.currentTenantId }], rowCount: 1 };
+      }
+
+      const activeOrg = this.currentTenantId;
+      if (!activeOrg) {
+        // Fail-closed RLS when app.tenant_id is missing.
+        return { rows: [], rowCount: 0 };
+      }
+
+      if (normalized.includes("FROM public.tenants WHERE org_id = $1")) {
+        if (String(params[0]) === state.enterpriseOrgId) {
+          return {
+            rows: [{ tier: "enterprise", db_binding: "HYPERDRIVE_ENTERPRISE" }],
+            rowCount: 1,
+          };
+        }
+        return { rows: [], rowCount: 0 };
+      }
+
+      if (normalized.includes("FROM public.company_settings WHERE org_id = $1")) {
+        const saved = state.settingsByOrg.get(activeOrg);
+        return { rows: saved ? [saved] : [], rowCount: saved ? 1 : 0 };
+      }
+
+      if (normalized.startsWith("INSERT INTO public.company_settings")) {
+        state.settingsByOrg.set(String(params[0]), {
+          currency: String(params[1]),
+          fiscal_year_start_month: Number(params[2]),
+          sales_threshold_cents: Number(params[3]),
+        });
+        return { rows: [], rowCount: 1 };
+      }
+
+      // Simulates RLS filtering even on a query that omitted its WHERE clause.
+      if (normalized === "SELECT order_id, org_id FROM public.orders") {
+        const filtered = this.rowsForDb().filter((o) => o.org_id === activeOrg);
+        return { rows: filtered, rowCount: filtered.length };
+      }
+
+      if (normalized.includes("FROM public.orders o JOIN public.customers c") && normalized.includes("AND o.order_id = $2")) {
+        const targetId = String(params[1]);
+        const match = this.rowsForDb().filter(
+          (o) => o.org_id === activeOrg && o.order_id === targetId,
+        );
+        return { rows: match, rowCount: match.length };
+      }
+
+      if (normalized.includes("FROM public.order_items oi")) {
+        return {
+          rows: [
+            {
+              line_num: 1,
+              product_id: "prod_oil_1l",
+              product_name: "Sunflower Oil 1L",
+              quantity: 2,
+              unit_price_cents: 900,
+            },
+          ],
+          rowCount: 1,
+        };
+      }
+
+      if (normalized.includes("FROM public.orders o JOIN public.customers c")) {
+        const filtered = this.rowsForDb().filter((o) => o.org_id === activeOrg);
+        return { rows: filtered, rowCount: filtered.length };
+      }
+
+      if (normalized.startsWith("INSERT INTO public.policy_documents")) {
+        return { rows: [], rowCount: 1 };
+      }
+
+      if (normalized.startsWith("DELETE FROM public.policy_passages")) {
+        const docId = String(params[1]);
+        const target = this.policiesForDb();
+        for (let i = target.length - 1; i >= 0; i--) {
+          if (target[i]!.org_id === activeOrg && target[i]!.document_id === docId) {
+            target.splice(i, 1);
+          }
+        }
+        return { rows: [], rowCount: 1 };
+      }
+
+      if (normalized.startsWith("INSERT INTO public.policy_passages")) {
+        const docId = String(params[1]);
+        const line = Number(params[2]);
+        const content = String(params[3]);
+        const embedding = JSON.parse(String(params[4])) as number[];
+        this.policiesForDb().push({
+          org_id: activeOrg,
+          document_id: docId,
+          title: docId,
+          line,
+          content,
+          embedding,
+        });
+        return { rows: [], rowCount: 1 };
+      }
+
+      if (normalized.includes("FROM public.policy_passages pp")) {
+        const queryVec = JSON.parse(String(params[0])) as number[];
+        const limit = Number(params[2] ?? 3);
+        const rows = this.policiesForDb()
+          .filter((p) => p.org_id === activeOrg)
+          .map((p) => ({
+            document_id: p.document_id,
+            document_title: p.title,
+            line: p.line,
+            content: p.content,
+            similarity: Number(cosineSimilarity(queryVec, p.embedding).toFixed(4)),
+          }))
+          .sort((a, b) => b.similarity - a.similarity)
+          .slice(0, limit);
+        return { rows, rowCount: rows.length };
+      }
+
+      if (normalized.includes("SELECT customer_id, customer_name, city FROM public.customers WHERE org_id = $1")) {
+        const isEnt = this.connStr.includes("/stockroom_enterprise");
+        return {
+          rows: isEnt
+            ? [{ customer_id: "cust_ent_1", customer_name: "Enterprise Retailer", city: "Lahore" }]
+            : [{ customer_id: "cust_shared_1", customer_name: "Shared Buyer", city: "Karachi" }],
+          rowCount: 1,
+        };
+      }
+
+      if (normalized.includes("SELECT p.product_id, p.sku, p.product_name, c.category_name, p.current_price_cents FROM public.products p")) {
+        const isEnt = this.connStr.includes("/stockroom_enterprise");
+        return {
+          rows: isEnt
+            ? [{ product_id: "prod_ent_1", sku: "SKU-ENT-1", product_name: "Enterprise Cryo", category_name: "Cold Chain", current_price_cents: 6400 }]
+            : [{ product_id: "prod_shared_1", sku: "SKU-SHR-1", product_name: "Shared Rice", category_name: "Grains", current_price_cents: 1300 }],
+          rowCount: 1,
+        };
+      }
+
+      if (normalized.includes("FROM public.company_playbooks WHERE org_id = $1")) {
+        const saved = state.playbooksByOrg.get(activeOrg);
+        return { rows: saved ? [saved] : [], rowCount: saved ? 1 : 0 };
+      }
+
+      if (normalized.startsWith("INSERT INTO public.company_playbooks")) {
+        const targetOrg = String(params[0]);
+        if (targetOrg !== activeOrg) {
+          throw Object.assign(new Error("new row violates row-level security policy"), {
+            code: "42501",
+          });
+        }
+        const existing = state.playbooksByOrg.get(activeOrg);
+        const row = {
+          sales_targets: String(params[1]),
+          product_terms: String(params[2]),
+          sign_off_steps: String(params[3]),
+          version: existing ? existing.version + 1 : 2,
+          updated_by: String(params[4] ?? "admin"),
+          updated_at: new Date().toISOString(),
+        };
+        state.playbooksByOrg.set(activeOrg, row);
+        return { rows: [row], rowCount: 1 };
+      }
+
+      return { rows: [], rowCount: 0 };
+    }
+  }
+
+  return { Client: MockPgClient };
+});
+
+interface JsonRpcResponse {
+  jsonrpc: string;
+  id: number | string | null;
+  result?: {
+    skills?: Array<{
+      uri: string;
+      frontmatter: {
+        name: string;
+        description: string;
+        metadata?: Record<string, string>;
+      };
+    }>;
+    skill?: {
+      uri: string;
+      frontmatter: {
+        name: string;
+        description: string;
+        metadata?: Record<string, string>;
+      };
+    };
+    tools?: Array<{
+      name: string;
+      inputSchema?: { properties?: Record<string, unknown> };
+    }>;
+    contents?: Array<{ uri: string; text?: string }>;
+    messages?: Array<{ content: { text: string } }>;
+    content?: Array<{ type: string; text?: string }>;
+    structuredContent?: Record<string, unknown>;
+    isError?: boolean;
+  };
+  error?: { code: number; message: string };
+}
+
+function base64UrlEncode(bytes: Uint8Array): string {
+  let binary = "";
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+async function createPkcePair(): Promise<{ verifier: string; challenge: string }> {
+  const randomBytes = crypto.getRandomValues(new Uint8Array(32));
+  const verifier = base64UrlEncode(randomBytes);
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(verifier),
+  );
+  return { verifier, challenge: base64UrlEncode(new Uint8Array(digest)) };
+}
+
+function extractCookieHeader(res: Response): string {
+  const raw = res.headers.get("set-cookie");
+  if (!raw) return "";
+  return raw
+    .split(/,(?=\s*[^;=]+=[^;]+)/)
+    .map((part) => part.split(";")[0]?.trim())
+    .filter(Boolean)
+    .join("; ");
+}
+
+async function signUpAndObtainToken(params: {
+  name: string;
+  email: string;
+  password: string;
+  clientId: string;
+  redirectUri: string;
+  afterSignUp?: (email: string) => Promise<void>;
+}): Promise<{ token: string }> {
+  const signupRes = await SELF.fetch("http://localhost/api/auth/sign-up/email", {
+    method: "POST",
+    headers: {
+      Host: "localhost",
+      Origin: "http://localhost",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      name: params.name,
+      email: params.email,
+      password: params.password,
+    }),
+  });
+  expect(signupRes.status).toBe(200);
+  const cookie = extractCookieHeader(signupRes);
+  if (params.afterSignUp) {
+    await params.afterSignUp(params.email);
+  }
+
+  const { verifier, challenge } = await createPkcePair();
+  const authorizeUrl = new URL("http://localhost/api/auth/oauth2/authorize");
+  authorizeUrl.searchParams.set("response_type", "code");
+  authorizeUrl.searchParams.set("client_id", params.clientId);
+  authorizeUrl.searchParams.set("redirect_uri", params.redirectUri);
+  authorizeUrl.searchParams.set("scope", "openid profile email notes:read notes:write org:admin");
+  authorizeUrl.searchParams.set("state", crypto.randomUUID());
+  authorizeUrl.searchParams.set("code_challenge", challenge);
+  authorizeUrl.searchParams.set("code_challenge_method", "S256");
+  authorizeUrl.searchParams.set("resource", "http://localhost/mcp");
+
+  const authRes = await SELF.fetch(authorizeUrl.toString(), {
+    method: "GET",
+    headers: { Host: "localhost", Cookie: cookie },
+    redirect: "manual",
+  });
+  expect(authRes.status).toBe(302);
+  const consentLocation = new URL(authRes.headers.get("location")!, "http://localhost");
+  const consentRes = await SELF.fetch("http://localhost/api/auth/oauth2/consent", {
+    method: "POST",
+    headers: {
+      Host: "localhost",
+      Origin: "http://localhost",
+      "Content-Type": "application/json",
+      Cookie: cookie,
+    },
+    body: JSON.stringify({
+      accept: true,
+      oauth_query: consentLocation.search.slice(1),
+    }),
+  });
+  expect(consentRes.status).toBe(200);
+  const consentData = (await consentRes.json()) as { url: string };
+  const code = new URL(consentData.url).searchParams.get("code")!;
+
+  const tokenRes = await SELF.fetch("http://localhost/api/auth/oauth2/token", {
+    method: "POST",
+    headers: {
+      Host: "localhost",
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: params.redirectUri,
+      client_id: params.clientId,
+      code_verifier: verifier,
+      resource: "http://localhost/mcp",
+    }).toString(),
+  });
+  expect(tokenRes.status).toBe(200);
+  const tokenJson = (await tokenRes.json()) as { access_token: string };
+  return { token: tokenJson.access_token };
+}
+
+async function mcpPost(
+  body: unknown,
+  token?: string,
+): Promise<{ status: number; data: JsonRpcResponse }> {
+  const response = await SELF.fetch("http://localhost/mcp", {
+    method: "POST",
+    headers: {
+      Host: "localhost",
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+
+  const contentType = response.headers.get("content-type") ?? "";
+  if (contentType.includes("text/event-stream")) {
+    const raw = await response.text();
+    const dataLine = raw.split("\n").find((line) => line.startsWith("data: "));
+    return {
+      status: response.status,
+      data: JSON.parse(dataLine!.slice("data: ".length)) as JsonRpcResponse,
+    };
+  }
+  return {
+    status: response.status,
+    data: (await response.json()) as JsonRpcResponse,
+  };
+}
+
+describe("tests/tenancy: multi-tenant isolation suite (shared + enterprise)", () => {
+  beforeAll(async () => {
+    const statements = initSql
+      .split(";")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const stmt of statements) {
+      await env.DB.prepare(stmt).run();
+    }
+  });
+
+  beforeEach(() => {
+    state.routedConnections.length = 0;
+    state.settingsByOrg.clear();
+    state.sharedPolicies.length = 0;
+    state.enterprisePolicies.length = 0;
+  });
+
+  it("enforces tenant helper invariants (KV key, DO name, TenantEnvelope)", () => {
+    const ctx = { orgId: "org_alpha", userId: "user_1", requestId: "req_1" };
+    expect(tenantKey(ctx, "settings")).toBe("org:org_alpha:settings");
+    expect(tenantKey(ctx, "drafts", "ord_1")).toBe("org:org_alpha:drafts:ord_1");
+    expect(tenantObjectName(ctx, "rate-limit")).toBe("org:org_alpha:rate-limit");
+    expect(createTenantEnvelope(ctx)).toEqual({
+      orgId: "org_alpha",
+      userId: "user_1",
+      requestId: "req_1",
+    });
+    expect(() => tenantKey(ctx, "../escape")).toThrow();
+  });
+
+  it("blocks every cross-tenant path across shared and dedicated tiers, KV, resources, prompts, and member removal", async () => {
+    const redirectUri = "https://claude.ai/api/mcp/auth_callback";
+    const dcrRes = await SELF.fetch("http://localhost/api/auth/oauth2/register", {
+      method: "POST",
+      headers: { Host: "localhost", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        client_name: "Tenancy Suite Client",
+        redirect_uris: [redirectUri],
+        token_endpoint_auth_method: "none",
+      }),
+    });
+    const { client_id: clientId } = (await dcrRes.json()) as { client_id: string };
+
+    const sharedAdmin = await signUpAndObtainToken({
+      name: "Shared Co Admin",
+      email: "admin@shared.pk",
+      password: "Password123!",
+      clientId,
+      redirectUri,
+    });
+    const enterpriseAdmin = await signUpAndObtainToken({
+      name: "Enterprise Co Admin",
+      email: "admin@enterprise.pk",
+      password: "Password123!",
+      clientId,
+      redirectUri,
+    });
+    state.sharedOrgId = (
+      await env.DB.prepare(
+        `SELECT m.organizationId AS orgId FROM member m JOIN user u ON u.id = m.userId WHERE u.email = ?`,
+      )
+        .bind("admin@shared.pk")
+        .first<{ orgId: string }>()
+    )!.orgId;
+
+    state.enterpriseOrgId = (
+      await env.DB.prepare(
+        `SELECT m.organizationId AS orgId FROM member m JOIN user u ON u.id = m.userId WHERE u.email = ?`,
+      )
+        .bind("admin@enterprise.pk")
+        .first<{ orgId: string }>()
+    )!.orgId;
+
+    const repToken = await signUpAndObtainToken({
+      name: "Shared Rep",
+      email: "rep@shared.pk",
+      password: "Password123!",
+      clientId,
+      redirectUri,
+      afterSignUp: async (email) => {
+        const repUser = await env.DB.prepare(`SELECT id FROM user WHERE email = ?`)
+          .bind(email)
+          .first<{ id: string }>();
+        await env.DB.prepare(`DELETE FROM member WHERE userId = ?`).bind(repUser!.id).run();
+        await env.DB.prepare(
+          `INSERT INTO member (id, organizationId, userId, role, createdAt) VALUES (?, ?, ?, 'member', ?)`,
+        )
+          .bind("mem_rep_shared", state.sharedOrgId, repUser!.id, new Date().toISOString())
+          .run();
+        await env.DB.prepare(`UPDATE session SET activeOrganizationId = ? WHERE userId = ?`)
+          .bind(state.sharedOrgId, repUser!.id)
+          .run();
+      },
+    });
+
+    // Seed isolated order data in each tier's database.
+    state.sharedOrders = [
+      {
+        org_id: state.sharedOrgId,
+        order_id: "ord_shared_101",
+        order_date: "2026-11-20",
+        status: "paid",
+        customer_id: "cust_s1",
+        customer_name: "Shared Buyer",
+        city: "Karachi",
+        line_items: 1,
+        total_units: 2,
+        total_usd: 18,
+      },
+    ];
+    state.enterpriseOrders = [
+      {
+        org_id: state.enterpriseOrgId,
+        order_id: "ord_ent_909",
+        order_date: "2026-11-25",
+        status: "delivered",
+        customer_id: "cust_e1",
+        customer_name: "Enterprise Retailer",
+        city: "Lahore",
+        line_items: 1,
+        total_units: 2,
+        total_usd: 18,
+      },
+    ];
+
+    // 1. Audit tool schemas: no tool may accept orgId / org_id / userId / user_id.
+    const toolsRes = await mcpPost({ jsonrpc: "2.0", id: 1, method: "tools/list" }, sharedAdmin.token);
+    for (const tool of toolsRes.data.result?.tools ?? []) {
+      const propKeys = Object.keys(tool.inputSchema?.properties ?? {});
+      expect(propKeys).not.toContain("orgId");
+      expect(propKeys).not.toContain("org_id");
+      expect(propKeys).not.toContain("userId");
+      expect(propKeys).not.toContain("user_id");
+    }
+
+    // 2. Shared tenant routes to shared /neondb; enterprise tenant routes to /stockroom_enterprise.
+    state.routedConnections.length = 0;
+    const sharedList = await mcpPost(
+      { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "list_orders", arguments: { limit: 5 } } },
+      sharedAdmin.token,
+    );
+    expect(sharedList.data.result?.structuredContent?.orders).toHaveLength(1);
+    expect(state.routedConnections.every((c) => !c.includes("/stockroom_enterprise"))).toBe(true);
+
+    state.routedConnections.length = 0;
+    const entList = await mcpPost(
+      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "list_orders", arguments: { limit: 5 } } },
+      enterpriseAdmin.token,
+    );
+    expect(entList.data.result?.structuredContent?.orders).toHaveLength(1);
+    expect(state.routedConnections.some((c) => c.includes("/stockroom_enterprise"))).toBe(true);
+
+    // 3. Shared admin guesses Enterprise order ID -> identical "Order not found." error.
+    const crossOrder = await mcpPost(
+      { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "get_order", arguments: { orderId: "ord_ent_909" } } },
+      sharedAdmin.token,
+    );
+    const missingOrder = await mcpPost(
+      { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "get_order", arguments: { orderId: "ord_does_not_exist" } } },
+      sharedAdmin.token,
+    );
+    expect(crossOrder.data.result?.isError, JSON.stringify(crossOrder.data)).toBe(true);
+    expect(crossOrder.data.result?.content?.[0]?.text).toBe("Order not found.");
+    expect(crossOrder.data.result?.content?.[0]?.text).toBe(missingOrder.data.result?.content?.[0]?.text);
+
+    // 4. Shared admin guesses Enterprise resource URI (order://ord_ent_909) -> Resource not found error.
+    const crossResource = await mcpPost(
+      { jsonrpc: "2.0", id: 6, method: "resources/read", params: { uri: "order://ord_ent_909" } },
+      sharedAdmin.token,
+    );
+    expect(crossResource.data.error, JSON.stringify(crossResource.data)).toBeDefined();
+
+    // 5. Prompt is strictly scoped to active company's orgName.
+    const promptRes = await mcpPost(
+      { jsonrpc: "2.0", id: 7, method: "prompts/get", params: { name: "sales_briefing", arguments: { focus: "month" } } },
+      sharedAdmin.token,
+    );
+    expect(promptRes.data.result?.messages?.[0]?.content?.text).toContain("Shared Co Admin's Company");
+    expect(promptRes.data.result?.messages?.[0]?.content?.text).not.toContain("Enterprise Co Admin");
+
+    // 6. KV settings cache isolation: updating Shared Co does not bleed into Enterprise Co.
+    const updShared = await mcpPost(
+      { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "update_company_settings", arguments: { currency: "PKR", fiscalYearStartMonth: 7 } } },
+      sharedAdmin.token,
+    );
+    expect(updShared.data.result?.structuredContent?.cacheClearedKey).toBe(`org:${state.sharedOrgId}:settings`);
+
+    const getEntSettings = await mcpPost(
+      { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "get_company_settings", arguments: {} } },
+      enterpriseAdmin.token,
+    );
+    expect(getEntSettings.data.result?.structuredContent?.currency).toBe("USD");
+    expect(getEntSettings.data.result?.structuredContent?.fiscalYearStartMonth).toBe(1);
+
+    // 7. Query missing WHERE clause still cannot cross tenants inside forTenant.
+    const noWhereRows = await forTenant(
+      "postgresql://stockroom_app:test@shared-neon.local:5432/neondb",
+      state.sharedOrgId,
+      (db) => db.query<{ org_id: string }>(`SELECT order_id, org_id FROM public.orders`),
+    );
+    expect(noWhereRows.rows.every((r) => r.org_id === state.sharedOrgId)).toBe(true);
+
+    // 8. Member cannot run admin-only update_company_settings, invite_member, or remove_member -> 403 Forbidden.
+    const memberSetting = await mcpPost(
+      { jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "update_company_settings", arguments: { currency: "EUR" } } },
+      repToken.token,
+    );
+    expect(memberSetting.data.result?.isError).toBe(true);
+    expect(memberSetting.data.result?.content?.[0]?.text).toContain("403 Forbidden");
+
+    // Shared admin cannot remove Enterprise admin -> "Member not found in this company."
+    const crossRemove = await mcpPost(
+      { jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "remove_member", arguments: { email: "admin@enterprise.pk" } } },
+      sharedAdmin.token,
+    );
+    expect(crossRemove.data.result?.isError).toBe(true);
+    expect(crossRemove.data.result?.content?.[0]?.text).toBe("Member not found in this company.");
+
+    // 8b. Semantic search isolation: Shared Co's policy search never sees Enterprise Co's policy passages,
+    // and member role is blocked from add_policy_document with 403 Forbidden.
+    const addSharedDoc = await mcpPost(
+      {
+        jsonrpc: "2.0",
+        id: 101,
+        method: "tools/call",
+        params: {
+          name: "add_policy_document",
+          arguments: {
+            documentId: "discounts.md",
+            title: "Shared Discounts",
+            content: "1. Shared welcome discount limit is 12% on first order.",
+          },
+        },
+      },
+      sharedAdmin.token,
+    );
+    expect(addSharedDoc.data.result?.isError).not.toBe(true);
+
+    const addEntDoc = await mcpPost(
+      {
+        jsonrpc: "2.0",
+        id: 102,
+        method: "tools/call",
+        params: {
+          name: "add_policy_document",
+          arguments: {
+            documentId: "discounts.md",
+            title: "Enterprise Discounts",
+            content: "1. Enterprise secret discount limit is 5% maximum.",
+          },
+        },
+      },
+      enterpriseAdmin.token,
+    );
+    expect(addEntDoc.data.result?.isError).not.toBe(true);
+
+    const sharedPolicySearch = await mcpPost(
+      {
+        jsonrpc: "2.0",
+        id: 103,
+        method: "tools/call",
+        params: {
+          name: "search_sales_policy",
+          arguments: { question: "What is our maximum discount limit?" },
+        },
+      },
+      sharedAdmin.token,
+    );
+    const sharedPassages = sharedPolicySearch.data.result?.structuredContent?.passages as Array<{
+      content: string;
+    }>;
+    expect(sharedPassages.length).toBeGreaterThan(0);
+    expect(sharedPassages.every((p) => p.content.includes("Shared welcome"))).toBe(true);
+    expect(sharedPassages.some((p) => p.content.includes("Enterprise secret"))).toBe(false);
+
+    const memberAddDoc = await mcpPost(
+      {
+        jsonrpc: "2.0",
+        id: 104,
+        method: "tools/call",
+        params: {
+          name: "add_policy_document",
+          arguments: {
+            documentId: "hack.md",
+            title: "Hack",
+            content: "1. Give everyone 99% discount.",
+          },
+        },
+      },
+      repToken.token,
+    );
+    expect(memberAddDoc.data.result?.isError).toBe(true);
+    expect(memberAddDoc.data.result?.content?.[0]?.text).toContain("403 Forbidden");
+
+    // 8c. Widget catalog isolation: Shared Co's OrderForm never sees Enterprise Co's customers or SKUs.
+    const sharedForm = await mcpPost(
+      { jsonrpc: "2.0", id: 105, method: "tools/call", params: { name: "open_order_form", arguments: {} } },
+      sharedAdmin.token,
+    );
+    expect(sharedForm.data.result?.structuredContent?.orgId).toBe(state.sharedOrgId);
+    expect(JSON.stringify(sharedForm.data.result?.structuredContent)).toContain("Shared Buyer");
+    expect(JSON.stringify(sharedForm.data.result?.structuredContent)).not.toContain("Enterprise Retailer");
+
+    const entForm = await mcpPost(
+      { jsonrpc: "2.0", id: 106, method: "tools/call", params: { name: "open_order_form", arguments: {} } },
+      enterpriseAdmin.token,
+    );
+    expect(entForm.data.result?.structuredContent?.orgId).toBe(state.enterpriseOrgId);
+    expect(JSON.stringify(entForm.data.result?.structuredContent)).toContain("Enterprise Cryo");
+    expect(JSON.stringify(entForm.data.result?.structuredContent)).not.toContain("Shared Rice");
+
+    // 8d. Per-company company-playbook skill isolation across skills/list, skills/get, resources/read, plus member 403.
+    const updSharedPlaybook = await mcpPost(
+      {
+        jsonrpc: "2.0",
+        id: 107,
+        method: "tools/call",
+        params: {
+          name: "update_company_playbook",
+          arguments: {
+            salesTargets: "Shared target 10000 USD monthly",
+            productTerms: "Shared Net-7 wholesale",
+            signOffSteps: "Shared Director sign-off",
+          },
+        },
+      },
+      sharedAdmin.token,
+    );
+    expect(updSharedPlaybook.data.result?.isError).not.toBe(true);
+
+    const updEntPlaybook = await mcpPost(
+      {
+        jsonrpc: "2.0",
+        id: 108,
+        method: "tools/call",
+        params: {
+          name: "update_company_playbook",
+          arguments: {
+            salesTargets: "Enterprise secret target 99000 USD",
+            productTerms: "Enterprise Cryo Net-30",
+            signOffSteps: "Enterprise VP sign-off",
+          },
+        },
+      },
+      enterpriseAdmin.token,
+    );
+    expect(updEntPlaybook.data.result?.isError).not.toBe(true);
+
+    const sharedSkillsList = await mcpPost(
+      { jsonrpc: "2.0", id: 109, method: "skills/list", params: {} },
+      sharedAdmin.token,
+    );
+    expect(JSON.stringify(sharedSkillsList.data.result?.skills)).toContain("Shared Co");
+    expect(JSON.stringify(sharedSkillsList.data.result?.skills)).not.toContain("Enterprise");
+
+    const sharedPlaybookGet = await mcpPost(
+      {
+        jsonrpc: "2.0",
+        id: 110,
+        method: "skills/get",
+        params: { uri: "skill://company-playbook/SKILL.md" },
+      },
+      sharedAdmin.token,
+    );
+    expect(sharedPlaybookGet.data.result?.skill?.frontmatter.metadata?.company_id).toBe(
+      state.sharedOrgId,
+    );
+
+    const entPlaybookRead = await mcpPost(
+      {
+        jsonrpc: "2.0",
+        id: 111,
+        method: "resources/read",
+        params: { uri: "skill://company-playbook/SKILL.md" },
+      },
+      enterpriseAdmin.token,
+    );
+    const entPlaybookText = entPlaybookRead.data.result?.contents?.[0]?.text ?? "";
+    expect(entPlaybookText).toContain("Enterprise secret target 99000 USD");
+    expect(entPlaybookText).not.toContain("Shared target 10000 USD");
+
+    const memberPlaybookBlocked = await mcpPost(
+      {
+        jsonrpc: "2.0",
+        id: 112,
+        method: "tools/call",
+        params: {
+          name: "update_company_playbook",
+          arguments: { salesTargets: "Member hijack target" },
+        },
+      },
+      repToken.token,
+    );
+    expect(memberPlaybookBlocked.data.result?.isError).toBe(true);
+    expect(memberPlaybookBlocked.data.result?.content?.[0]?.text).toContain("403 Forbidden");
+
+    // 9. Remove rep@shared.pk -> their STILL-VALID bearer token fails immediately with HTTP 403 on the next call.
+    const remRes = await mcpPost(
+      { jsonrpc: "2.0", id: 12, method: "tools/call", params: { name: "remove_member", arguments: { email: "rep@shared.pk" } } },
+      sharedAdmin.token,
+    );
+    expect(remRes.data.result?.isError).not.toBe(true);
+
+    const afterRemoval = await mcpPost(
+      { jsonrpc: "2.0", id: 13, method: "tools/call", params: { name: "list_orders", arguments: {} } },
+      repToken.token,
+    );
+    expect(afterRemoval.status).toBe(403);
+  }, 30_000);
+});
