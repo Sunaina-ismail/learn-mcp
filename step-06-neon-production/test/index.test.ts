@@ -1,0 +1,676 @@
+import { env, SELF } from "cloudflare:test";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import initSql from "../migrations/0001_init.sql?raw";
+import { fetchCimdWithGuard } from "../src/auth";
+import type { SqlExecutor } from "../src/db";
+import {
+  BUSINESS_QUESTIONS,
+  compareSchemaDesigns,
+  createOrder,
+  getSalesSummary,
+  listOrders,
+  runBusinessQuestion,
+} from "../src/sales";
+
+interface RecordedCall {
+  sql: string;
+  params: unknown[];
+}
+
+const mockState = {
+  recorded: [] as RecordedCall[],
+  ordersByOrg: new Map<
+    string,
+    Array<{
+      order_id: string;
+      order_date: string;
+      status: string;
+      customer_id: string;
+      customer_name: string;
+      city: string;
+      line_items: number;
+      total_units: number;
+      total_usd: number;
+    }>
+  >(),
+  customersByOrg: new Map<
+    string,
+    Array<{ customer_id: string; customer_name: string; city: string }>
+  >(),
+  productsByOrg: new Map<
+    string,
+    Array<{ product_id: string; product_name: string; current_price_cents: number }>
+  >(),
+  insertedOrders: [] as Array<{ orgId: string; orderId: string; customerId: string }>,
+  insertedItems: [] as Array<{
+    orgId: string;
+    orderId: string;
+    productId: string;
+    quantity: number;
+    unitPriceCents: number;
+  }>,
+};
+
+// Mock pg.Client inside workerd unit tests to verify transaction lifecycle,
+// set_config('app.tenant_id', $1, true), cursor pagination, and transactional writes.
+vi.mock("pg", () => {
+  class MockPgClient {
+    private currentTenantId: string | null = null;
+
+    on(): this {
+      return this;
+    }
+    async connect(): Promise<void> {}
+    async end(): Promise<void> {}
+
+    async query(sql: string, params: unknown[] = []) {
+      const normalized = sql.replace(/\s+/g, " ").trim();
+      mockState.recorded.push({ sql: normalized, params });
+
+      if (normalized === "BEGIN" || normalized === "COMMIT" || normalized === "ROLLBACK") {
+        if (normalized !== "BEGIN") {
+          this.currentTenantId = null;
+        }
+        return { rows: [], rowCount: 0 };
+      }
+
+      if (normalized.startsWith("SELECT set_config('app.tenant_id'")) {
+        this.currentTenantId = String(params[0] ?? "");
+        return { rows: [{ set_config: this.currentTenantId }], rowCount: 1 };
+      }
+
+      const activeOrg = this.currentTenantId;
+      if (!activeOrg) {
+        // Simulates fail-closed RLS when app.tenant_id is not set.
+        return { rows: [], rowCount: 0 };
+      }
+
+      if (normalized.includes("FROM public.orders o JOIN public.customers c")) {
+        let rows = [...(mockState.ordersByOrg.get(activeOrg) ?? [])];
+        rows.sort((a, b) =>
+          b.order_date !== a.order_date
+            ? b.order_date.localeCompare(a.order_date)
+            : b.order_id.localeCompare(a.order_id),
+        );
+        // Handle keyset pagination cursor if present (last two non-limit params when tuple filter is present).
+        if (normalized.includes("(o.order_date, o.order_id) <")) {
+          const cursorDate = String(params[params.length - 3]);
+          const cursorId = String(params[params.length - 2]);
+          rows = rows.filter(
+            (r) =>
+              r.order_date < cursorDate ||
+              (r.order_date === cursorDate && r.order_id < cursorId),
+          );
+        }
+        const limit = Number(params[params.length - 1] ?? 10);
+        return { rows: rows.slice(0, limit), rowCount: Math.min(rows.length, limit) };
+      }
+
+      if (normalized.includes("COUNT(DISTINCT o.order_id)::INTEGER AS order_count") && normalized.includes("total_revenue_usd")) {
+        const rows = mockState.ordersByOrg.get(activeOrg) ?? [];
+        const total = rows.reduce((sum, r) => sum + r.total_usd, 0);
+        const units = rows.reduce((sum, r) => sum + r.total_units, 0);
+        return {
+          rows: [{ order_count: rows.length, total_units: units, total_revenue_usd: total }],
+          rowCount: 1,
+        };
+      }
+
+      if (normalized.includes("GROUP BY TO_CHAR(o.order_date, 'YYYY-MM')")) {
+        return {
+          rows: [{ month: "2026-11", order_count: 2, units_sold: 15, revenue_usd: 225 }],
+          rowCount: 1,
+        };
+      }
+
+      if (normalized.includes("FROM public.customers WHERE org_id = $1 AND customer_id = $2")) {
+        const custId = String(params[1]);
+        const list = mockState.customersByOrg.get(activeOrg) ?? [];
+        const match = list.filter((c) => c.customer_id === custId);
+        return { rows: match, rowCount: match.length };
+      }
+
+      if (normalized.includes("FROM public.products WHERE org_id = $1 AND product_id = ANY($2::text[])")) {
+        const requestedIds = (params[1] as string[]) ?? [];
+        const list = mockState.productsByOrg.get(activeOrg) ?? [];
+        const match = list.filter((p) => requestedIds.includes(p.product_id));
+        return { rows: match, rowCount: match.length };
+      }
+
+      if (normalized.startsWith("INSERT INTO public.orders")) {
+        mockState.insertedOrders.push({
+          orgId: String(params[0]),
+          orderId: String(params[1]),
+          customerId: String(params[2]),
+        });
+        return { rows: [], rowCount: 1 };
+      }
+
+      if (normalized.startsWith("INSERT INTO public.order_items")) {
+        mockState.insertedItems.push({
+          orgId: String(params[0]),
+          orderId: String(params[1]),
+          productId: String(params[3]),
+          quantity: Number(params[4]),
+          unitPriceCents: Number(params[5]),
+        });
+        return { rows: [], rowCount: 1 };
+      }
+
+      if (normalized.includes("information_schema.columns")) {
+        return {
+          rows: [{ table_schema: "public", table_name: "orders", column_name: "org_id", data_type: "text", is_nullable: "NO" }],
+          rowCount: 1,
+        };
+      }
+
+      if (normalized.includes("pg_catalog.pg_constraint")) {
+        return {
+          rows: [{ table_schema: "public", table_name: "orders", constraint_name: "orders_pkey", constraint_type: "PRIMARY KEY", definition: "PRIMARY KEY (org_id, order_id)" }],
+          rowCount: 1,
+        };
+      }
+
+      if (normalized.includes("relforcerowsecurity")) {
+        return {
+          rows: [{ table_schema: "public", table_name: "orders", rls_enabled: true, rls_forced: true }],
+          rowCount: 1,
+        };
+      }
+
+      return { rows: [], rowCount: 0 };
+    }
+  }
+
+  return { Client: MockPgClient };
+});
+
+interface JsonRpcResponse {
+  jsonrpc: string;
+  id: number | string | null;
+  result?: {
+    tools?: Array<{
+      name: string;
+      annotations?: {
+        readOnlyHint?: boolean;
+        destructiveHint?: boolean;
+        idempotentHint?: boolean;
+      };
+    }>;
+    content?: Array<{ type: string; text?: string }>;
+    structuredContent?: Record<string, unknown>;
+    isError?: boolean;
+  };
+  error?: { code: number; message: string };
+}
+
+function base64UrlEncode(bytes: Uint8Array): string {
+  let binary = "";
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+async function createPkcePair(): Promise<{ verifier: string; challenge: string }> {
+  const randomBytes = crypto.getRandomValues(new Uint8Array(32));
+  const verifier = base64UrlEncode(randomBytes);
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(verifier),
+  );
+  return {
+    verifier,
+    challenge: base64UrlEncode(new Uint8Array(digest)),
+  };
+}
+
+function extractCookieHeader(res: Response): string {
+  const raw = res.headers.get("set-cookie");
+  if (!raw) return "";
+  return raw
+    .split(/,(?=\s*[^;=]+=[^;]+)/)
+    .map((part) => part.split(";")[0]?.trim())
+    .filter(Boolean)
+    .join("; ");
+}
+
+async function signUpAndObtainMcpToken(params: {
+  name: string;
+  email: string;
+  password: string;
+  clientId: string;
+  redirectUri: string;
+}): Promise<{ token: string }> {
+  const signupRes = await SELF.fetch("http://localhost/api/auth/sign-up/email", {
+    method: "POST",
+    headers: {
+      Host: "localhost",
+      Origin: "http://localhost",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      name: params.name,
+      email: params.email,
+      password: params.password,
+    }),
+  });
+  expect(signupRes.status).toBe(200);
+  const cookie = extractCookieHeader(signupRes);
+
+  const { verifier, challenge } = await createPkcePair();
+  const authorizeUrl = new URL("http://localhost/api/auth/oauth2/authorize");
+  authorizeUrl.searchParams.set("response_type", "code");
+  authorizeUrl.searchParams.set("client_id", params.clientId);
+  authorizeUrl.searchParams.set("redirect_uri", params.redirectUri);
+  authorizeUrl.searchParams.set("scope", "openid profile email notes:read notes:write org:admin");
+  authorizeUrl.searchParams.set("state", crypto.randomUUID());
+  authorizeUrl.searchParams.set("code_challenge", challenge);
+  authorizeUrl.searchParams.set("code_challenge_method", "S256");
+  authorizeUrl.searchParams.set("resource", "http://localhost/mcp");
+
+  const authRes = await SELF.fetch(authorizeUrl.toString(), {
+    method: "GET",
+    headers: { Host: "localhost", Cookie: cookie },
+    redirect: "manual",
+  });
+  expect(authRes.status).toBe(302);
+  const location = authRes.headers.get("location") ?? "";
+  let callbackUrl: URL;
+  if (location.includes("/consent")) {
+    const consentLocation = new URL(location, "http://localhost");
+    const consentRes = await SELF.fetch("http://localhost/api/auth/oauth2/consent", {
+      method: "POST",
+      headers: {
+        Host: "localhost",
+        Origin: "http://localhost",
+        "Content-Type": "application/json",
+        Cookie: cookie,
+      },
+      body: JSON.stringify({
+        accept: true,
+        oauth_query: consentLocation.search.slice(1),
+      }),
+    });
+    expect(consentRes.status).toBe(200);
+    const consentData = (await consentRes.json()) as { url?: string };
+    callbackUrl = new URL(consentData.url!);
+  } else {
+    callbackUrl = new URL(location);
+  }
+
+  const code = callbackUrl.searchParams.get("code");
+  const tokenRes = await SELF.fetch("http://localhost/api/auth/oauth2/token", {
+    method: "POST",
+    headers: {
+      Host: "localhost",
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code: code!,
+      redirect_uri: params.redirectUri,
+      client_id: params.clientId,
+      code_verifier: verifier,
+      resource: "http://localhost/mcp",
+    }).toString(),
+  });
+  expect(tokenRes.status).toBe(200);
+  const tokenJson = (await tokenRes.json()) as { access_token?: string };
+  return { token: tokenJson.access_token! };
+}
+
+async function mcpPost(
+  body: unknown,
+  token?: string,
+): Promise<{ status: number; headers: Headers; data: JsonRpcResponse }> {
+  const response = await SELF.fetch("http://localhost/mcp", {
+    method: "POST",
+    headers: {
+      Host: "localhost",
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+
+  const contentType = response.headers.get("content-type") ?? "";
+  if (contentType.includes("text/event-stream")) {
+    const raw = await response.text();
+    const dataLine = raw.split("\n").find((line) => line.startsWith("data: "));
+    return {
+      status: response.status,
+      headers: response.headers,
+      data: JSON.parse(dataLine!.slice("data: ".length)) as JsonRpcResponse,
+    };
+  }
+
+  return {
+    status: response.status,
+    headers: response.headers,
+    data: (await response.json()) as JsonRpcResponse,
+  };
+}
+
+describe("learn-mcp-step-06 Hyperdrive forTenant + paginated reads + transactional create_order + RBAC", () => {
+  beforeAll(async () => {
+    const statements = initSql
+      .split(";")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const stmt of statements) {
+      await env.DB.prepare(stmt).run();
+    }
+  });
+
+  beforeEach(() => {
+    mockState.recorded.length = 0;
+    mockState.ordersByOrg.clear();
+    mockState.customersByOrg.clear();
+    mockState.productsByOrg.clear();
+    mockState.insertedOrders.length = 0;
+    mockState.insertedItems.length = 0;
+  });
+
+  it("enforces auth discovery and rejects unauthenticated /mcp calls", async () => {
+    const unauth = await mcpPost({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+    expect(unauth.status).toBe(401);
+    expect(unauth.headers.get("www-authenticate")).toContain("resource_metadata");
+  });
+
+  it("runs all tools inside forTenant(set_config) transactions, pages orders, and isolates create_order errors", async () => {
+    const redirectUri = "https://claude.ai/api/mcp/auth_callback";
+    const dcrRes = await SELF.fetch("http://localhost/api/auth/oauth2/register", {
+      method: "POST",
+      headers: { Host: "localhost", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        client_name: "Step 06 Test Client",
+        redirect_uris: [redirectUri],
+        token_endpoint_auth_method: "none",
+      }),
+    });
+    const { client_id: clientId } = (await dcrRes.json()) as { client_id: string };
+
+    const alice = await signUpAndObtainMcpToken({
+      name: "Alice Owner",
+      email: "alice@step06.pk",
+      password: "Password123!",
+      clientId,
+      redirectUri,
+    });
+    const bob = await signUpAndObtainMcpToken({
+      name: "Bob Member",
+      email: "bob@step06.pk",
+      password: "Password123!",
+      clientId,
+      redirectUri,
+    });
+
+    const aliceOrg = (
+      await env.DB.prepare(
+        `SELECT m.organizationId AS orgId FROM member m JOIN user u ON u.id = m.userId WHERE u.email = ?`,
+      )
+        .bind("alice@step06.pk")
+        .first<{ orgId: string }>()
+    )!.orgId;
+    const bobOrg = (
+      await env.DB.prepare(
+        `SELECT m.organizationId AS orgId FROM member m JOIN user u ON u.id = m.userId WHERE u.email = ?`,
+      )
+        .bind("bob@step06.pk")
+        .first<{ orgId: string }>()
+    )!.orgId;
+
+    expect(aliceOrg).not.toBe(bobOrg);
+
+    // Populate tenant-specific mock rows.
+    mockState.ordersByOrg.set(aliceOrg, [
+      {
+        order_id: "ord_3",
+        order_date: "2026-11-20",
+        status: "delivered",
+        customer_id: "cust_a1",
+        customer_name: "Karachi Foods",
+        city: "Karachi",
+        line_items: 1,
+        total_units: 10,
+        total_usd: 130,
+      },
+      {
+        order_id: "ord_2",
+        order_date: "2026-11-10",
+        status: "paid",
+        customer_id: "cust_a1",
+        customer_name: "Karachi Foods",
+        city: "Karachi",
+        line_items: 1,
+        total_units: 5,
+        total_usd: 95,
+      },
+      {
+        order_id: "ord_1",
+        order_date: "2026-10-05",
+        status: "delivered",
+        customer_id: "cust_a1",
+        customer_name: "Karachi Foods",
+        city: "Karachi",
+        line_items: 2,
+        total_units: 20,
+        total_usd: 250,
+      },
+    ]);
+    mockState.customersByOrg.set(aliceOrg, [
+      { customer_id: "cust_a1", customer_name: "Karachi Foods", city: "Karachi" },
+    ]);
+    mockState.productsByOrg.set(aliceOrg, [
+      { product_id: "prod_oil_1l", product_name: "Sunflower Oil 1L", current_price_cents: 900 },
+    ]);
+    mockState.customersByOrg.set(bobOrg, [
+      { customer_id: "cust_b1", customer_name: "Lahore Mart", city: "Lahore" },
+    ]);
+    mockState.productsByOrg.set(bobOrg, [
+      { product_id: "prod_b1", product_name: "Bob Spice", current_price_cents: 500 },
+    ]);
+
+    // Check tool list & annotations.
+    const toolList = await mcpPost({ jsonrpc: "2.0", id: 2, method: "tools/list" }, alice.token);
+    const tools = toolList.data.result?.tools ?? [];
+    expect(tools.map((t) => t.name).sort()).toEqual([
+      "answer_business_question",
+      "compare_designs",
+      "create_order",
+      "describe_schema",
+      "get_sales_summary",
+      "list_company_members",
+      "list_orders",
+    ]);
+    const createTool = tools.find((t) => t.name === "create_order");
+    expect(createTool?.annotations?.readOnlyHint).toBe(false);
+
+    // 1. list_orders page 1 (limit: 2) -> returns 2 rows + nextCursor, scoped with set_config(aliceOrg).
+    mockState.recorded.length = 0;
+    const page1 = await mcpPost(
+      {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "list_orders", arguments: { limit: 2 } },
+      },
+      alice.token,
+    );
+    expect(page1.status).toBe(200);
+    expect(page1.data.result?.structuredContent?.count).toBe(2);
+    expect(page1.data.result?.structuredContent?.hasMore).toBe(true);
+    const nextCursor = page1.data.result?.structuredContent?.nextCursor as string;
+    expect(nextCursor).toBeTruthy();
+
+    expect(mockState.recorded[0]?.sql).toBe("BEGIN");
+    expect(mockState.recorded[1]?.sql).toContain("set_config('app.tenant_id'");
+    expect(mockState.recorded[1]?.params).toEqual([aliceOrg]);
+    expect(mockState.recorded[mockState.recorded.length - 1]?.sql).toBe("COMMIT");
+
+    // 2. list_orders page 2 using cursor -> returns final row and hasMore: false.
+    const page2 = await mcpPost(
+      {
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: { name: "list_orders", arguments: { limit: 2, cursor: nextCursor } },
+      },
+      alice.token,
+    );
+    expect(page2.status).toBe(200);
+    expect(page2.data.result?.structuredContent?.count).toBe(1);
+    expect(page2.data.result?.structuredContent?.hasMore).toBe(false);
+
+    // 3. get_sales_summary works inside forTenant.
+    const summaryRes = await mcpPost(
+      {
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/call",
+        params: { name: "get_sales_summary", arguments: { groupBy: "month" } },
+      },
+      alice.token,
+    );
+    expect(summaryRes.status).toBe(200);
+    expect(summaryRes.data.result?.isError).not.toBe(true);
+
+    // 4. create_order creates order + snapshots unit_price_cents in one transaction.
+    mockState.recorded.length = 0;
+    const created = await mcpPost(
+      {
+        jsonrpc: "2.0",
+        id: 6,
+        method: "tools/call",
+        params: {
+          name: "create_order",
+          arguments: {
+            customerId: "cust_a1",
+            status: "paid",
+            items: [{ productId: "prod_oil_1l", quantity: 4 }],
+          },
+        },
+      },
+      alice.token,
+    );
+    expect(created.status).toBe(200);
+    expect(created.data.result?.isError).not.toBe(true);
+    expect(mockState.insertedOrders).toHaveLength(1);
+    expect(mockState.insertedItems[0]?.unitPriceCents).toBe(900);
+    expect(mockState.recorded[0]?.sql).toBe("BEGIN");
+    expect(mockState.recorded[1]?.params).toEqual([aliceOrg]);
+    expect(mockState.recorded[mockState.recorded.length - 1]?.sql).toBe("COMMIT");
+
+    // 5. Bob tries Alice's customerId vs non-existent customerId -> must return IDENTICAL error!
+    const bobOtherCust = await mcpPost(
+      {
+        jsonrpc: "2.0",
+        id: 7,
+        method: "tools/call",
+        params: {
+          name: "create_order",
+          arguments: {
+            customerId: "cust_a1",
+            items: [{ productId: "prod_b1", quantity: 1 }],
+          },
+        },
+      },
+      bob.token,
+    );
+    const bobMissingCust = await mcpPost(
+      {
+        jsonrpc: "2.0",
+        id: 8,
+        method: "tools/call",
+        params: {
+          name: "create_order",
+          arguments: {
+            customerId: "cust_nonexistent",
+            items: [{ productId: "prod_b1", quantity: 1 }],
+          },
+        },
+      },
+      bob.token,
+    );
+    expect(bobOtherCust.data.result?.isError).toBe(true);
+    expect(bobMissingCust.data.result?.isError).toBe(true);
+    expect(bobOtherCust.data.result?.content?.[0]?.text).toBe(
+      bobMissingCust.data.result?.content?.[0]?.text,
+    );
+  });
+
+  it("refuses CIMD redirects (301, 302, 303, 307, 308) and allows 304 Not Modified", async () => {
+    const metadataUrl = "https://chatgpt.com/oauth/client.json";
+
+    for (const status of [301, 302, 303, 307, 308]) {
+      const mockFetch: typeof fetch = async () =>
+        new Response(null, {
+          status,
+          headers: { Location: "https://evil.example/client.json" },
+        });
+
+      await expect(
+        fetchCimdWithGuard(metadataUrl, { headers: { Accept: "application/json" } }, mockFetch),
+      ).rejects.toThrow(`refused redirect (HTTP ${status})`);
+    }
+
+    const notModifiedFetch: typeof fetch = async (_input, init) => {
+      expect(init?.redirect).toBe("manual");
+      return new Response(null, {
+        status: 304,
+        headers: { ETag: '"v1"' },
+      });
+    };
+
+    const res304 = await fetchCimdWithGuard(
+      metadataUrl,
+      { headers: { "If-None-Match": '"v1"' } },
+      notModifiedFetch,
+    );
+    expect(res304.status).toBe(304);
+  });
+
+  it("query check: every business SQL query explicitly scopes org_id as $1", async () => {
+    const queries: Array<{ sql: string; params: unknown[] }> = [];
+    const spyDb: SqlExecutor = {
+      async query(sql: string, params: unknown[] = []) {
+        const normalized = sql.replace(/\s+/g, " ").trim();
+        queries.push({ sql: normalized, params });
+        if (normalized.includes("FROM public.customers")) {
+          return {
+            rows: [{ customer_id: "cust_1", customer_name: "Demo", city: "Karachi" }] as never,
+            rowCount: 1,
+          };
+        }
+        if (normalized.includes("FROM public.products")) {
+          return {
+            rows: [{ product_id: "prod_1", product_name: "Rice", current_price_cents: 500 }] as never,
+            rowCount: 1,
+          };
+        }
+        return { rows: [], rowCount: 0 };
+      },
+    };
+
+    const orgId = "org_query_check";
+    for (const q of BUSINESS_QUESTIONS) {
+      await runBusinessQuestion(spyDb, orgId, q, 5);
+    }
+    await compareSchemaDesigns(spyDb, orgId);
+    await listOrders(spyDb, orgId, { limit: 5 });
+    for (const groupBy of ["month", "product", "customer"] as const) {
+      await getSalesSummary(spyDb, orgId, { groupBy, limit: 5 });
+    }
+    await createOrder(spyDb, orgId, {
+      customerId: "cust_1",
+      status: "paid",
+      items: [{ productId: "prod_1", quantity: 2 }],
+    });
+
+    expect(queries.length).toBeGreaterThanOrEqual(20);
+    for (const entry of queries) {
+      expect(entry.params[0]).toBe(orgId);
+      expect(entry.sql).toMatch(/org_id\s*=\s*\$1|INSERT INTO public\.\w+\s*\(\s*org_id/i);
+    }
+  });
+});

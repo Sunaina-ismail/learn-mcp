@@ -1,0 +1,6 @@
+# Copy to .dev.vars for local development (`wrangler dev`). Never commit `.dev.vars`.
+BETTER_AUTH_SECRET=replace-with-a-random-32-byte-hex-secret
+# Owner connection string on the `step-06-dev` Neon branch (used by `npm run db:migrate` & `npm run db:seed`)
+DATABASE_URL=postgresql://neondb_owner:PASSWORD@ep-your-dev-endpoint.us-east-2.aws.neon.tech/neondb?sslmode=require
+# Least-privilege connector role (`stockroom_app`) on `step-06-dev` (used locally by Worker via Hyperdrive local override or DATABASE_URL)
+APP_DATABASE_URL=postgresql://stockroom_app:PASSWORD@ep-your-dev-endpoint.us-east-2.aws.neon.tech/neondb?sslmode=require
