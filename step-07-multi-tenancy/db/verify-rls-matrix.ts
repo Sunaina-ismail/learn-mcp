@@ -1,0 +1,241 @@
+import path from "node:path";
+import { Client } from "pg";
+import { forTenant } from "../src/db.ts";
+import {
+  compareSchemaDesigns,
+  createOrder,
+  getSalesSummary,
+  listOrders,
+  runBusinessQuestion,
+} from "../src/sales.ts";
+
+function loadLocalEnv(): void {
+  const devVarsPath = path.resolve(import.meta.dirname, "..", ".dev.vars");
+  try {
+    process.loadEnvFile(devVarsPath);
+  } catch {
+    // Allow running with environment variables supplied directly.
+  }
+}
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) {
+    throw new Error(`RLS Matrix assertion failed: ${message}`);
+  }
+}
+
+async function runRlsMatrix(): Promise<void> {
+  loadLocalEnv();
+  const ownerUrl = process.env.DATABASE_URL?.trim();
+  const appUrl = process.env.APP_DATABASE_URL?.trim();
+
+  if (!ownerUrl || !appUrl) {
+    throw new Error(
+      "Both DATABASE_URL (owner) and APP_DATABASE_URL (stockroom_app) must be set to verify RLS.",
+    );
+  }
+
+  const orgA = `org_matrix_a_${Date.now()}`;
+  const orgB = `org_matrix_b_${Date.now()}`;
+
+  const owner = new Client({ connectionString: ownerUrl });
+  await owner.connect();
+
+  try {
+    // Seed isolated data for Company A and Company B as migration owner.
+    await owner.query("BEGIN");
+    await owner.query(
+      `INSERT INTO public.customers (org_id, customer_id, customer_name, city)
+       VALUES ($1, 'cust_a1', 'Alpha Mart', 'Karachi'), ($2, 'cust_b1', 'Beta Foods', 'Lahore')`,
+      [orgA, orgB],
+    );
+    await owner.query(
+      `INSERT INTO public.categories (org_id, category_id, category_name)
+       VALUES ($1, 'cat_a1', 'Grains'), ($2, 'cat_b1', 'Spices')`,
+      [orgA, orgB],
+    );
+    await owner.query(
+      `INSERT INTO public.products (org_id, product_id, category_id, sku, product_name, current_price_cents)
+       VALUES ($1, 'prod_a1', 'cat_a1', 'SKU-A1', 'Alpha Rice', 1200),
+              ($2, 'prod_b1', 'cat_b1', 'SKU-B1', 'Beta Spice', 650)`,
+      [orgA, orgB],
+    );
+    await owner.query(
+      `INSERT INTO public.orders (org_id, order_id, customer_id, order_date, status)
+       VALUES ($1, 'ord_a1', 'cust_a1', DATE '2026-11-10', 'delivered'),
+              ($2, 'ord_b1', 'cust_b1', DATE '2026-11-11', 'delivered')`,
+      [orgA, orgB],
+    );
+    await owner.query(
+      `INSERT INTO public.order_items (org_id, order_id, line_num, product_id, quantity, unit_price_cents)
+       VALUES ($1, 'ord_a1', 1, 'prod_a1', 5, 1200),
+              ($2, 'ord_b1', 1, 'prod_b1', 10, 650)`,
+      [orgA, orgB],
+    );
+    await owner.query(
+      `INSERT INTO staging.flat_sales (
+         org_id, row_num, order_id, order_date, order_status, customer_id,
+         customer_name, customer_city, product_ids, product_names, category_names,
+         quantities, unit_prices_cents
+       )
+       VALUES ($1, 1, 'ord_a1', DATE '2026-11-10', 'delivered', 'cust_a1', 'Alpha Mart', 'Karachi', 'prod_a1', 'Alpha Rice', 'Grains', '5', '1200'),
+              ($2, 1, 'ord_b1', DATE '2026-11-11', 'delivered', 'cust_b1', 'Beta Foods', 'Lahore', 'prod_b1', 'Beta Spice', 'Spices', '10', '650')`,
+      [orgA, orgB],
+    );
+    await owner.query(
+      `INSERT INTO staging.sales_1nf (
+         org_id, order_id, line_num, order_date, order_status, customer_id,
+         customer_name, customer_city, product_id, product_name, category_name,
+         quantity, unit_price_cents
+       )
+       VALUES ($1, 'ord_a1', 1, DATE '2026-11-10', 'delivered', 'cust_a1', 'Alpha Mart', 'Karachi', 'prod_a1', 'Alpha Rice', 'Grains', 5, 1200),
+              ($2, 'ord_b1', 1, DATE '2026-11-11', 'delivered', 'cust_b1', 'Beta Foods', 'Lahore', 'prod_b1', 'Beta Spice', 'Spices', 10, 650)`,
+      [orgA, orgB],
+    );
+    await owner.query("COMMIT");
+
+    // 1. Verify least-privilege connector role attributes.
+    const roleCheck = await owner.query<{
+      rolname: string;
+      rolsuper: boolean;
+      rolcreaterole: boolean;
+      rolbypassrls: boolean;
+    }>(
+      `SELECT rolname, rolsuper, rolcreaterole, rolbypassrls
+       FROM pg_roles WHERE rolname = 'stockroom_app'`,
+    );
+    assert(roleCheck.rows.length === 1, "stockroom_app role must exist");
+    assert(!roleCheck.rows[0]!.rolsuper, "stockroom_app must not be superuser");
+    assert(!roleCheck.rows[0]!.rolcreaterole, "stockroom_app must not create roles");
+    assert(!roleCheck.rows[0]!.rolbypassrls, "stockroom_app must have NOBYPASSRLS");
+
+    // 2. Matrix check across every table inside forTenant(orgA) using stockroom_app.
+    const tables = [
+      "public.customers",
+      "public.categories",
+      "public.products",
+      "public.orders",
+      "public.order_items",
+      "staging.flat_sales",
+      "staging.sales_1nf",
+    ];
+    await forTenant(appUrl, orgA, async (db) => {
+      for (const tbl of tables) {
+        // Planted Bug #1: SELECT WITHOUT a WHERE clause -> RLS USING must still return ONLY orgA.
+        const res = await db.query<{ org_id: string }>(`SELECT org_id FROM ${tbl}`);
+        assert(res.rows.length > 0, `Expected rows in ${tbl} for ${orgA}`);
+        assert(
+          res.rows.every((r) => r.org_id === orgA),
+          `Planted Bug #1 caught failure: cross-tenant row leaked from ${tbl}`,
+        );
+      }
+
+      // Tool matrix for orgA: list_orders, get_sales_summary, answer_business_question, compare_designs
+      const listed = await listOrders(db, orgA, { limit: 10 });
+      assert(listed.ok && listed.orders.every((o) => o.customer_id === "cust_a1"), "listOrders scoped to orgA");
+
+      const summary = await getSalesSummary(db, orgA, { groupBy: "customer", limit: 10 });
+      assert(
+        summary.breakdown.every((b) => b.customer_id === "cust_a1"),
+        "getSalesSummary scoped to orgA",
+      );
+
+      const qRes = await runBusinessQuestion(db, orgA, "top_customers_by_spend", 10);
+      assert(qRes.rows.every((r) => r.customer_id === "cust_a1"), "runBusinessQuestion scoped to orgA");
+
+      const cmp = await compareSchemaDesigns(db, orgA);
+      assert(cmp.orgId === orgA, "compareSchemaDesigns scoped to orgA");
+
+      // Identical not-found error when Company A references Company B's customer or product.
+      const missingCust = await createOrder(db, orgA, {
+        customerId: "cust_b1",
+        status: "pending",
+        items: [{ productId: "prod_a1", quantity: 1 }],
+      });
+      const missingFake = await createOrder(db, orgA, {
+        customerId: "cust_does_not_exist",
+        status: "pending",
+        items: [{ productId: "prod_a1", quantity: 1 }],
+      });
+      assert(!missingCust.ok && !missingFake.ok && missingCust.error === missingFake.error, "Not-found error must be identical across missing vs other-tenant customer");
+
+      // Transactional createOrder succeeds for Company A's own customer + product.
+      const created = await createOrder(db, orgA, {
+        customerId: "cust_a1",
+        status: "paid",
+        items: [{ productId: "prod_a1", quantity: 3 }],
+      });
+      assert(created.ok && created.order.totalUsd === 36, "createOrder snapshots current_price_cents into unit_price_cents");
+    });
+
+    // Cross-tenant write attempt (Planted Bug #2 simulation) in its own transaction:
+    // WITH CHECK must reject inserting orgB row while scoped to orgA (SQLSTATE 42501).
+    let writeBlocked = false;
+    try {
+      await forTenant(appUrl, orgA, async (db) => {
+        await db.query(
+          `INSERT INTO public.orders (org_id, order_id, customer_id, order_date, status)
+           VALUES ($1, 'ord_forged', 'cust_b1', DATE '2026-11-12', 'pending')`,
+          [orgB],
+        );
+      });
+    } catch (err) {
+      const code = (err as { code?: string }).code;
+      if (code === "42501") {
+        writeBlocked = true;
+      }
+    }
+    assert(writeBlocked, "RLS WITH CHECK must block writing orgB row while scoped to orgA");
+
+    // 3. Planted Bug #3: Query outside forTenant (no set_config) must fail closed (0 rows).
+    const unauthClient = new Client({ connectionString: appUrl });
+    await unauthClient.connect();
+    try {
+      for (const tbl of tables) {
+        const res = await unauthClient.query<{ cnt: string }>(
+          `SELECT COUNT(*)::TEXT AS cnt FROM ${tbl}`,
+        );
+        assert(
+          res.rows[0]?.cnt === "0",
+          `Planted Bug #3 failed: ${tbl} returned ${res.rows[0]?.cnt} rows without app.tenant_id`,
+        );
+      }
+
+      // Privilege gaps from lesson 19.10: TRUNCATE, schema_migrations, and DDL must all be denied (42501).
+      for (const forbiddenSql of [
+        "TRUNCATE public.orders",
+        "SELECT COUNT(*) FROM public.schema_migrations",
+        "CREATE TABLE public.rogue_table (id INT)",
+      ]) {
+        let denied = false;
+        try {
+          await unauthClient.query(forbiddenSql);
+        } catch (err) {
+          if ((err as { code?: string }).code === "42501") {
+            denied = true;
+          }
+        }
+        assert(denied, `Expected permission denied (42501) for: ${forbiddenSql}`);
+      }
+    } finally {
+      await unauthClient.end();
+    }
+
+    console.log("PASS: Real Postgres RLS Data Matrix + 3 Planted Bugs + Lesson 19.10 checks passed.");
+  } finally {
+    // Always clean up synthetic matrix companies.
+    await owner.query("DELETE FROM public.order_items WHERE org_id IN ($1, $2)", [orgA, orgB]);
+    await owner.query("DELETE FROM public.orders WHERE org_id IN ($1, $2)", [orgA, orgB]);
+    await owner.query("DELETE FROM public.products WHERE org_id IN ($1, $2)", [orgA, orgB]);
+    await owner.query("DELETE FROM public.categories WHERE org_id IN ($1, $2)", [orgA, orgB]);
+    await owner.query("DELETE FROM public.customers WHERE org_id IN ($1, $2)", [orgA, orgB]);
+    await owner.query("DELETE FROM staging.sales_1nf WHERE org_id IN ($1, $2)", [orgA, orgB]);
+    await owner.query("DELETE FROM staging.flat_sales WHERE org_id IN ($1, $2)", [orgA, orgB]);
+    await owner.end();
+  }
+}
+
+runRlsMatrix().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

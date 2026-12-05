@@ -1,0 +1,8 @@
+# Copy to .dev.vars for local development (`wrangler dev`). Never commit `.dev.vars`.
+BETTER_AUTH_SECRET=replace-with-a-random-32-byte-hex-secret
+# Shared Neon branch owner & connector URLs (`step-07` branch, `neondb`)
+DATABASE_URL=postgresql://neondb_owner:PASSWORD@ep-your-step07-endpoint.us-east-2.aws.neon.tech/neondb?sslmode=require
+APP_DATABASE_URL=postgresql://stockroom_app:PASSWORD@ep-your-step07-endpoint.us-east-2.aws.neon.tech/neondb?sslmode=require
+# Dedicated enterprise Neon database URLs (`step-07` branch, `stockroom_enterprise`)
+ENTERPRISE_DATABASE_URL=postgresql://neondb_owner:PASSWORD@ep-your-step07-endpoint.us-east-2.aws.neon.tech/stockroom_enterprise?sslmode=require
+ENTERPRISE_APP_DATABASE_URL=postgresql://stockroom_app:PASSWORD@ep-your-step07-endpoint.us-east-2.aws.neon.tech/stockroom_enterprise?sslmode=require
