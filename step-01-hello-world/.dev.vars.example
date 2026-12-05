@@ -1,0 +1,2 @@
+# Local development environment variables for learn-mcp-step-01.
+# Copy to .dev.vars if you add secrets later. Never commit .dev.vars.
