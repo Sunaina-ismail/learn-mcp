@@ -43,7 +43,7 @@ jobs:
         run: npm run typecheck
 
       - name: Run unit, security & cross-tenant isolation tests
-        run: npm test
+        run: npx vitest run --no-file-parallelism
 
   deploy-staging:
     name: Deploy to Staging & Run Eval Gate
@@ -68,6 +68,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Build widgets & skills
+        run: npm run predeploy
+
       - name: Deploy Worker to Staging
         uses: cloudflare/wrangler-action@v3
         with:
@@ -77,18 +80,25 @@ jobs:
           command: deploy --env staging
 
       - name: Smoke check Staging OAuth PRM & MCP auth gate
+        env:
+          STAGING_URL: ${{ vars.STAGING_URL }}
         run: |
-          prm=$(curl -s -o /dev/null -w "%{http_code}" "${{ vars.STAGING_URL }}/.well-known/oauth-protected-resource/mcp")
-          mcp=$(curl -s -o /dev/null -w "%{http_code}" -X POST "${{ vars.STAGING_URL }}/mcp" -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
+          BASE="${STAGING_URL%/}"
+          prm=$(curl -s -o /dev/null -w "%{http_code}" "${BASE}/.well-known/oauth-protected-resource/mcp")
+          mcp=$(curl -s -o /dev/null -w "%{http_code}" -X POST "${BASE}/mcp" -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
           echo "Staging PRM=$prm MCP=$mcp"
           test "$prm" = "200" && test "$mcp" = "401"
 
       - name: Run Step 17 Eval Gate against Staging (if ANTHROPIC_API_KEY is set)
-        if: secrets.ANTHROPIC_API_KEY != ''
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           MCP_SERVER_URL: ${{ vars.STAGING_URL }}/mcp
-        run: npm run evals
+        run: |
+          if [ -n "$ANTHROPIC_API_KEY" ]; then
+            npm run evals
+          else
+            echo "ANTHROPIC_API_KEY not set — Quratulain zero-cost manual evals recorded in evals/results.md"
+          fi
 
   deploy-production:
     name: Deploy Production (Manual Approval Gate)
@@ -113,6 +123,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Build widgets & skills
+        run: npm run predeploy
+
       - name: Deploy Worker to Production
         uses: cloudflare/wrangler-action@v3
         with:
@@ -122,8 +135,11 @@ jobs:
           command: deploy
 
       - name: Smoke check Production OAuth PRM & MCP auth gate
+        env:
+          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
         run: |
-          prm=$(curl -s -o /dev/null -w "%{http_code}" "${{ vars.PRODUCTION_URL }}/.well-known/oauth-protected-resource/mcp")
-          mcp=$(curl -s -o /dev/null -w "%{http_code}" -X POST "${{ vars.PRODUCTION_URL }}/mcp" -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
+          BASE="${PRODUCTION_URL%/}"
+          prm=$(curl -s -o /dev/null -w "%{http_code}" "${BASE}/.well-known/oauth-protected-resource/mcp")
+          mcp=$(curl -s -o /dev/null -w "%{http_code}" -X POST "${BASE}/mcp" -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
           echo "Production PRM=$prm MCP=$mcp"
           test "$prm" = "200" && test "$mcp" = "401"
