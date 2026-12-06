@@ -1,0 +1,129 @@
+name: Step 18 CI/CD (Test, Stage, Eval Gate, Approve, Prod)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'step-18-deploy-and-test/**'
+      - '.github/workflows/step-18-ci.yml'
+  pull_request:
+    paths:
+      - 'step-18-deploy-and-test/**'
+      - '.github/workflows/step-18-ci.yml'
+
+jobs:
+  verify:
+    name: Architecture, Typecheck & Isolation Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: step-18-deploy-and-test
+    env:
+      EMBED_MODE: test
+      BETTER_AUTH_SECRET: ci-test-auth-secret-not-for-production
+      CONFIRMATION_SECRET: ci-test-confirmation-secret-not-for-production
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: step-18-deploy-and-test/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check architecture boundaries
+        run: bash scripts/check-architecture.sh
+
+      - name: Build widgets, skills & typecheck
+        run: npm run typecheck
+
+      - name: Run unit, security & cross-tenant isolation tests
+        run: npm test
+
+  deploy-staging:
+    name: Deploy to Staging & Run Eval Gate
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.ENABLE_CLOUDFLARE_DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    environment: staging
+    defaults:
+      run:
+        working-directory: step-18-deploy-and-test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: step-18-deploy-and-test/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Deploy Worker to Staging
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: step-18-deploy-and-test
+          command: deploy --env staging
+
+      - name: Smoke check Staging OAuth PRM & MCP auth gate
+        run: |
+          prm=$(curl -s -o /dev/null -w "%{http_code}" "${{ vars.STAGING_URL }}/.well-known/oauth-protected-resource/mcp")
+          mcp=$(curl -s -o /dev/null -w "%{http_code}" -X POST "${{ vars.STAGING_URL }}/mcp" -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
+          echo "Staging PRM=$prm MCP=$mcp"
+          test "$prm" = "200" && test "$mcp" = "401"
+
+      - name: Run Step 17 Eval Gate against Staging (if ANTHROPIC_API_KEY is set)
+        if: secrets.ANTHROPIC_API_KEY != ''
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          MCP_SERVER_URL: ${{ vars.STAGING_URL }}/mcp
+        run: npm run evals
+
+  deploy-production:
+    name: Deploy Production (Manual Approval Gate)
+    needs: deploy-staging
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.ENABLE_CLOUDFLARE_DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    environment: production
+    defaults:
+      run:
+        working-directory: step-18-deploy-and-test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: step-18-deploy-and-test/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Deploy Worker to Production
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: step-18-deploy-and-test
+          command: deploy
+
+      - name: Smoke check Production OAuth PRM & MCP auth gate
+        run: |
+          prm=$(curl -s -o /dev/null -w "%{http_code}" "${{ vars.PRODUCTION_URL }}/.well-known/oauth-protected-resource/mcp")
+          mcp=$(curl -s -o /dev/null -w "%{http_code}" -X POST "${{ vars.PRODUCTION_URL }}/mcp" -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
+          echo "Production PRM=$prm MCP=$mcp"
+          test "$prm" = "200" && test "$mcp" = "401"
