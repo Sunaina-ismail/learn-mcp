@@ -1,0 +1,16 @@
+# Copy to .dev.vars for local development (`wrangler dev`). Never commit `.dev.vars`.
+BETTER_AUTH_SECRET=replace-with-a-random-32-byte-hex-secret
+CONFIRMATION_SECRET=replace-with-a-separate-random-32-byte-hex-secret
+# Shared Neon branch owner & connector URLs (`step-16` branch, `neondb`)
+DATABASE_URL=postgresql://neondb_owner:PASSWORD@ep-your-step16-endpoint.us-east-2.aws.neon.tech/neondb?sslmode=require
+APP_DATABASE_URL=postgresql://stockroom_app:PASSWORD@ep-your-step16-endpoint.us-east-2.aws.neon.tech/neondb?sslmode=require
+# Dedicated enterprise Neon database URLs (`step-16` branch, `stockroom_enterprise`)
+ENTERPRISE_DATABASE_URL=postgresql://neondb_owner:PASSWORD@ep-your-step16-endpoint.us-east-2.aws.neon.tech/stockroom_enterprise?sslmode=require
+ENTERPRISE_APP_DATABASE_URL=postgresql://stockroom_app:PASSWORD@ep-your-step16-endpoint.us-east-2.aws.neon.tech/stockroom_enterprise?sslmode=require
+# Optional CLI embedding config for `npm run embed` and `npm run eval:retrieval`
+# Set EMBED_MODE=test for offline CI/unit runs, or supply Cloudflare credentials for live @cf/baai/bge-m3:
+CLOUDFLARE_ACCOUNT_ID=your-cloudflare-account-id
+WORKERS_AI_API_TOKEN=your-workers-ai-api-token
+COMPANY_A_ORG_ID=
+COMPANY_B_ORG_ID=
+
