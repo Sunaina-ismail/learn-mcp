@@ -83,10 +83,11 @@ jobs:
         env:
           STAGING_URL: ${{ vars.STAGING_URL }}
         run: |
-          BASE="${STAGING_URL%/}"
+          BASE="$(printf '%s' "${STAGING_URL:-https://learn-mcp-step-18-staging.sunaina-stockroom-mcp.workers.dev}" | tr -d '[:space:]')"
+          BASE="${BASE%/}"
           prm=$(curl -s -o /dev/null -w "%{http_code}" "${BASE}/.well-known/oauth-protected-resource/mcp")
           mcp=$(curl -s -o /dev/null -w "%{http_code}" -X POST "${BASE}/mcp" -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
-          echo "Staging PRM=$prm MCP=$mcp"
+          echo "Staging ($BASE) PRM=$prm MCP=$mcp"
           test "$prm" = "200" && test "$mcp" = "401"
 
       - name: Run Step 17 Eval Gate against Staging (if ANTHROPIC_API_KEY is set)
@@ -138,8 +139,9 @@ jobs:
         env:
           PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
         run: |
-          BASE="${PRODUCTION_URL%/}"
+          BASE="$(printf '%s' "${PRODUCTION_URL:-https://learn-mcp-step-18.sunaina-stockroom-mcp.workers.dev}" | tr -d '[:space:]')"
+          BASE="${BASE%/}"
           prm=$(curl -s -o /dev/null -w "%{http_code}" "${BASE}/.well-known/oauth-protected-resource/mcp")
           mcp=$(curl -s -o /dev/null -w "%{http_code}" -X POST "${BASE}/mcp" -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
-          echo "Production PRM=$prm MCP=$mcp"
+          echo "Production ($BASE) PRM=$prm MCP=$mcp"
           test "$prm" = "200" && test "$mcp" = "401"
