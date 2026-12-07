@@ -1,0 +1,46 @@
+name: Step 20 CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'step-20-billing-and-distribution/**'
+      - '.github/workflows/step-20-ci.yml'
+  pull_request:
+    paths:
+      - 'step-20-billing-and-distribution/**'
+      - '.github/workflows/step-20-ci.yml'
+
+jobs:
+  verify:
+    name: Architecture, Typecheck & Billing/Isolation Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: step-20-billing-and-distribution
+    env:
+      EMBED_MODE: test
+      BETTER_AUTH_SECRET: ci-test-auth-secret-not-for-production
+      CONFIRMATION_SECRET: ci-test-confirmation-secret-not-for-production
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: step-20-billing-and-distribution/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check architecture boundaries
+        run: bash scripts/check-architecture.sh
+
+      - name: Build widgets, skills & typecheck
+        run: npm run typecheck
+
+      - name: Run unit, security, billing & cross-tenant isolation tests
+        run: npx vitest run --no-file-parallelism
