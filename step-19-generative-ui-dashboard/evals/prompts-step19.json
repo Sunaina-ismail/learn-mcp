@@ -1,0 +1,22 @@
+[
+  { "id": "D01", "prompt": "How did we do overall? Show me the executive KPI dashboard.", "expectedTool": "get_sales_dashboard", "expectedWidget": "kpi-dashboard.html" },
+  { "id": "D02", "prompt": "Give me a snapshot of our last 30 days KPIs and draft status.", "expectedTool": "get_sales_dashboard", "expectedWidget": "kpi-dashboard.html" },
+  { "id": "D03", "prompt": "How is our year-to-date performance looking?", "expectedTool": "get_sales_dashboard", "expectedWidget": "kpi-dashboard.html" },
+  { "id": "D04", "prompt": "Show our last 90 days sales overview with top products and customers.", "expectedTool": "get_sales_dashboard", "expectedWidget": "kpi-dashboard.html" },
+  { "id": "D05", "prompt": "Show me our monthly revenue trend chart.", "expectedTool": "get_sales_summary", "expectedWidget": "sales-chart.html" },
+  { "id": "D06", "prompt": "Compare sales across customers in a chart.", "expectedTool": "get_sales_summary", "expectedWidget": "sales-chart.html" },
+  { "id": "D07", "prompt": "Which products are selling the most? Show a chart.", "expectedTool": "get_sales_summary", "expectedWidget": "sales-chart.html" },
+  { "id": "D08", "prompt": "Show my recent orders.", "expectedTool": "list_orders", "expectedWidget": "orders-table.html" },
+  { "id": "D09", "prompt": "List only pending orders that still need fulfillment.", "expectedTool": "list_orders", "expectedWidget": "orders-table.html" },
+  { "id": "D10", "prompt": "Show delivered orders from this quarter.", "expectedTool": "list_orders", "expectedWidget": "orders-table.html" },
+  { "id": "D11", "prompt": "Open the order form so I can enter a new sale.", "expectedTool": "open_order_form", "expectedWidget": "order-form.html" },
+  { "id": "D12", "prompt": "Generate an FY 2026 sales report task.", "expectedTool": "generate_sales_report", "expectedWidget": "task-status.html" },
+  { "id": "D13", "prompt": "Show the live company events feed.", "expectedTool": "list_recent_events", "expectedWidget": "events-feed.html" },
+  { "id": "D14", "prompt": "Show full details for order ord_2026_1102.", "expectedTool": "get_order", "expectedWidget": null },
+  { "id": "D15", "prompt": "What is our revenue by city?", "expectedTool": "answer_business_question", "expectedWidget": null },
+  { "id": "D16", "prompt": "Show my current order draft.", "expectedTool": "view_draft", "expectedWidget": null },
+  { "id": "D17", "prompt": "Cancel order ord_2026_1102 (stop at confirmation).", "expectedTool": "cancel_order", "expectedWidget": null },
+  { "id": "D18", "prompt": "Search our sales policy for refund rules.", "expectedTool": "search_sales_policy", "expectedWidget": null },
+  { "id": "D19", "prompt": "What are my company settings and alert threshold?", "expectedTool": "get_company_settings", "expectedWidget": null },
+  { "id": "D20", "prompt": "Show my latest security audit logs.", "expectedTool": "list_audit_logs", "expectedWidget": null }
+]

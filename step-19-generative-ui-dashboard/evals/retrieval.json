@@ -1,0 +1,142 @@
+{
+  "minimumFoundInTop3": 10,
+  "minimumAbstentions": 2,
+  "policyQuestions": [
+    {
+      "id": "co_a_discount_bulk",
+      "company": "company-a",
+      "question": "Can I give a 15% discount to a returning bulk buyer ordering 25 cases?",
+      "expected": {
+        "type": "citation",
+        "documentId": "discounts.md",
+        "line": 3
+      }
+    },
+    {
+      "id": "co_a_discount_cap",
+      "company": "company-a",
+      "question": "Who has to approve an 18% or 20% discount before confirming the order?",
+      "expected": {
+        "type": "citation",
+        "documentId": "discounts.md",
+        "line": 4
+      }
+    },
+    {
+      "id": "co_a_returns_opened",
+      "company": "company-a",
+      "question": "What is our returns rule for opened items?",
+      "expected": {
+        "type": "citation",
+        "documentId": "returns.md",
+        "line": 3
+      }
+    },
+    {
+      "id": "co_a_returns_damaged",
+      "company": "company-a",
+      "question": "How quickly must damaged shipment photos be reported for replacement?",
+      "expected": {
+        "type": "citation",
+        "documentId": "returns.md",
+        "line": 4
+      }
+    },
+    {
+      "id": "co_a_credit_net",
+      "company": "company-a",
+      "question": "What invoice payment terms and credit limit do verified wholesale accounts receive?",
+      "expected": {
+        "type": "citation",
+        "documentId": "credit-terms.md",
+        "line": 2
+      }
+    },
+    {
+      "id": "co_a_offtopic_parental",
+      "company": "company-a",
+      "question": "What is our parental leave and remote work vacation policy?",
+      "expected": {
+        "type": "abstain"
+      }
+    },
+    {
+      "id": "co_b_discount_new",
+      "company": "company-b",
+      "question": "What is the highest introductory discount a new first-time customer can get?",
+      "expected": {
+        "type": "citation",
+        "documentId": "discounts.md",
+        "line": 2
+      }
+    },
+    {
+      "id": "co_b_discount_director",
+      "company": "company-b",
+      "question": "Is a discount above 8% allowed if approved by the finance director?",
+      "expected": {
+        "type": "citation",
+        "documentId": "discounts.md",
+        "line": 4
+      }
+    },
+    {
+      "id": "co_b_returns_tamper",
+      "company": "company-b",
+      "question": "Are opened items with a broken tamper seal eligible for return?",
+      "expected": {
+        "type": "citation",
+        "documentId": "returns.md",
+        "line": 3
+      }
+    },
+    {
+      "id": "co_b_returns_cash",
+      "company": "company-b",
+      "question": "Can customers get a cash refund instead of store credit after dispatch?",
+      "expected": {
+        "type": "citation",
+        "documentId": "returns.md",
+        "line": 5
+      }
+    },
+    {
+      "id": "co_b_credit_terms",
+      "company": "company-b",
+      "question": "What Net payment window and maximum credit cap apply to approved business buyers?",
+      "expected": {
+        "type": "citation",
+        "documentId": "credit-terms.md",
+        "line": 2
+      }
+    },
+    {
+      "id": "co_b_offtopic_mileage",
+      "company": "company-b",
+      "question": "How do employees submit personal vehicle mileage reimbursement for fuel?",
+      "expected": {
+        "type": "abstain"
+      }
+    }
+  ],
+  "productCodeQuestions": [
+    {
+      "id": "sku_vaccine_cooler",
+      "company": "company-a",
+      "query": "SKU-COOL-VAC20",
+      "expectedProductId": "prod_cooler_vaccine"
+    },
+    {
+      "id": "sku_atta_flour",
+      "company": "company-a",
+      "query": "SKU-ATTA-10KG",
+      "expectedProductId": "prod_flour_10kg"
+    },
+    {
+      "id": "sku_turmeric",
+      "company": "company-a",
+      "query": "SKU-TURM-500G",
+      "expectedProductId": "prod_spice_turm"
+    }
+  ]
+}

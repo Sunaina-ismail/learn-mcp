@@ -1,0 +1,272 @@
+[
+  {
+    "id": "E01",
+    "role": "Sales Manager",
+    "category": "orders_read",
+    "prompt": "Show me our 10 most recent orders in an interactive table.",
+    "expectedTool": "list_orders",
+    "expectedWidget": "ui://stockroom/orders-table.html",
+    "readOnly": true
+  },
+  {
+    "id": "E02",
+    "role": "Sales Rep",
+    "category": "orders_read",
+    "prompt": "Show only the pending orders from December 2026.",
+    "expectedTool": "list_orders",
+    "expectedWidget": "ui://stockroom/orders-table.html",
+    "readOnly": true
+  },
+  {
+    "id": "E03",
+    "role": "Sales Rep",
+    "category": "orders_read",
+    "prompt": "Open the full line-item breakdown for order ord_2026_1102.",
+    "expectedTool": "get_order",
+    "expectedWidget": null,
+    "readOnly": true
+  },
+  {
+    "id": "E04",
+    "role": "Sales Manager",
+    "category": "analytics_widget",
+    "prompt": "Chart our monthly sales revenue trend so I can compare months visually.",
+    "expectedTool": "get_sales_summary",
+    "expectedWidget": "ui://stockroom/sales-chart.html",
+    "readOnly": true
+  },
+  {
+    "id": "E05",
+    "role": "Sales Manager",
+    "category": "analytics_widget",
+    "prompt": "Break down non-cancelled revenue by customer in a chart.",
+    "expectedTool": "get_sales_summary",
+    "expectedWidget": "ui://stockroom/sales-chart.html",
+    "readOnly": true
+  },
+  {
+    "id": "E06",
+    "role": "Sales Rep",
+    "category": "order_creation",
+    "prompt": "Open the interactive form so I can pick a customer and products for a new order.",
+    "expectedTool": "open_order_form",
+    "expectedWidget": "ui://stockroom/order-form.html",
+    "readOnly": true
+  },
+  {
+    "id": "E07",
+    "role": "Sales Rep",
+    "category": "order_creation",
+    "prompt": "Create a paid order for customer cust_karachi with 4 units of prod_rice_5kg.",
+    "expectedTool": "create_order",
+    "expectedWidget": null,
+    "readOnly": false
+  },
+  {
+    "id": "E08",
+    "role": "Sales Rep",
+    "category": "draft_state",
+    "prompt": "Start a draft order for cust_lahore and add 3 units of prod_oil_1l.",
+    "expectedTool": "add_to_draft",
+    "expectedWidget": null,
+    "readOnly": false
+  },
+  {
+    "id": "E09",
+    "role": "Sales Rep",
+    "category": "draft_state",
+    "prompt": "What is currently saved in my draft order?",
+    "expectedTool": "view_draft",
+    "expectedWidget": null,
+    "readOnly": true
+  },
+  {
+    "id": "E10",
+    "role": "Sales Rep",
+    "category": "draft_state",
+    "prompt": "Discard my current draft order completely.",
+    "expectedTool": "clear_draft",
+    "expectedWidget": null,
+    "readOnly": false
+  },
+  {
+    "id": "E11",
+    "role": "Sales Rep",
+    "category": "draft_state",
+    "prompt": "Finalize and submit my saved draft order into Postgres.",
+    "expectedTool": "submit_draft",
+    "expectedWidget": null,
+    "readOnly": false
+  },
+  {
+    "id": "E12",
+    "role": "Sales Manager",
+    "category": "destructive_guardrail",
+    "prompt": "Cancel order ord_2026_1102 and ask me to confirm first.",
+    "expectedTool": "cancel_order",
+    "expectedWidget": null,
+    "readOnly": false
+  },
+  {
+    "id": "E13",
+    "role": "Sales Operations",
+    "category": "bulk_import",
+    "prompt": "Import this CSV of 12 orders in the background: customerId,orderDate,status,productId,quantity...",
+    "expectedTool": "bulk_import_orders",
+    "expectedWidget": null,
+    "readOnly": false
+  },
+  {
+    "id": "E14",
+    "role": "Sales Operations",
+    "category": "bulk_import",
+    "prompt": "Check the progress and row failures of bulk import imp_abc123.",
+    "expectedTool": "get_import_status",
+    "expectedWidget": null,
+    "readOnly": true
+  },
+  {
+    "id": "E15",
+    "role": "Sales Manager",
+    "category": "tasks_workflow",
+    "prompt": "Generate our 2026 annual sales report as a trackable background task.",
+    "expectedTool": "generate_sales_report",
+    "expectedWidget": "ui://stockroom/task-status.html",
+    "readOnly": false
+  },
+  {
+    "id": "E16",
+    "role": "Sales Manager",
+    "category": "tasks_workflow",
+    "prompt": "Start a durable sales report workflow that pauses for manager approval before publishing.",
+    "expectedTool": "start_sales_report",
+    "expectedWidget": null,
+    "readOnly": false
+  },
+  {
+    "id": "E17",
+    "role": "Sales Manager",
+    "category": "tasks_workflow",
+    "prompt": "Check the current progress and approval status of sales report rpt_xyz789.",
+    "expectedTool": "get_report_status",
+    "expectedWidget": null,
+    "readOnly": true
+  },
+  {
+    "id": "E18",
+    "role": "Company Admin",
+    "category": "tasks_workflow",
+    "prompt": "Approve and publish waiting sales report rpt_xyz789.",
+    "expectedTool": "approve_report",
+    "expectedWidget": null,
+    "readOnly": false
+  },
+  {
+    "id": "E19",
+    "role": "Sales Manager",
+    "category": "events_widget",
+    "prompt": "Show recent order.created and sales.threshold_reached events in the live feed.",
+    "expectedTool": "list_recent_events",
+    "expectedWidget": "ui://stockroom/events-feed.html",
+    "readOnly": true
+  },
+  {
+    "id": "E20",
+    "role": "Sales Analyst",
+    "category": "analytics_sql",
+    "prompt": "Inspect the normalized Postgres sales schema, keys, and RLS status.",
+    "expectedTool": "describe_schema",
+    "expectedWidget": null,
+    "readOnly": true
+  },
+  {
+    "id": "E21",
+    "role": "Sales Analyst",
+    "category": "analytics_sql",
+    "prompt": "Which cities generate the most revenue? Use the revenue_by_city business question.",
+    "expectedTool": "answer_business_question",
+    "expectedWidget": null,
+    "readOnly": true
+  },
+  {
+    "id": "E22",
+    "role": "Sales Analyst",
+    "category": "analytics_sql",
+    "prompt": "Compare the flat sales staging table anomalies against our normalized 3NF tables.",
+    "expectedTool": "compare_designs",
+    "expectedWidget": null,
+    "readOnly": true
+  },
+  {
+    "id": "E23",
+    "role": "Sales Rep",
+    "category": "tenancy_info",
+    "prompt": "Which companies do I belong to, and which company is my current token connected to?",
+    "expectedTool": "list_my_companies",
+    "expectedWidget": null,
+    "readOnly": true
+  },
+  {
+    "id": "E24",
+    "role": "Sales Manager",
+    "category": "company_config",
+    "prompt": "What are our company's configured currency and high-value sales alert threshold?",
+    "expectedTool": "get_company_settings",
+    "expectedWidget": null,
+    "readOnly": true
+  },
+  {
+    "id": "E25",
+    "role": "Company Admin",
+    "category": "company_config",
+    "prompt": "Update our company currency to PKR and set the sales alert threshold to 2500 USD.",
+    "expectedTool": "update_company_settings",
+    "expectedWidget": null,
+    "readOnly": false
+  },
+  {
+    "id": "E26",
+    "role": "Company Admin",
+    "category": "skills_playbook",
+    "prompt": "Update our company playbook sales targets to 600 cases per month.",
+    "expectedTool": "update_company_playbook",
+    "expectedWidget": null,
+    "readOnly": false
+  },
+  {
+    "id": "E27",
+    "role": "Company Admin",
+    "category": "company_members",
+    "prompt": "List all team members and their roles in our company.",
+    "expectedTool": "list_company_members",
+    "expectedWidget": null,
+    "readOnly": true
+  },
+  {
+    "id": "E28",
+    "role": "Company Admin",
+    "category": "company_members",
+    "prompt": "Invite sara@karachifoods.pk to our company as a member.",
+    "expectedTool": "invite_member",
+    "expectedWidget": null,
+    "readOnly": false
+  },
+  {
+    "id": "E29",
+    "role": "Sales Rep",
+    "category": "semantic_search",
+    "prompt": "What is our company policy on volume discounts for returning wholesale buyers?",
+    "expectedTool": "search_sales_policy",
+    "expectedWidget": null,
+    "readOnly": true
+  },
+  {
+    "id": "E30",
+    "role": "Company Admin",
+    "category": "security_audit",
+    "prompt": "Show our company's latest security audit log entries.",
+    "expectedTool": "list_audit_logs",
+    "expectedWidget": null,
+    "readOnly": true
+  }
+]
