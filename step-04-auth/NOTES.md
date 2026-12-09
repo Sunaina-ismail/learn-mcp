@@ -51,3 +51,9 @@ npm run deploy
   2. One tool end-to-end (`create_note` or `list_company_members`: Zod schema -> `requireMcpAuth` JWT verification -> D1 membership check -> KV/D1 -> `structuredContent`).
   3. Tenant-isolation decision (`orgId` and `userId` come solely from verified token + D1 `member` lookup, scoping KV keys as `org:<orgId>:user:<userId>:note:<noteId>`, proven by `test/index.test.ts`).
   4. One engineering adjustment made during build (e.g., adding CORS headers to `401`/`403` challenges and root `/.well-known/oauth-authorization-server` alias alongside RFC 8414 `/api/auth` metadata).
+
+## Reflection
+
+- **Learned:** Authorization and tenant scoping belong in server-side middleware (`requireMcpAuth` + live D1 `member` re-verification), scoping every KV key with `org:<orgId>:user:<userId>` rather than trusting client-supplied IDs or static token claims.
+- **Hard:** Supporting both CIMD (`metadataProfile: "mcp-2026-07-28"`) and DCR while handling root `/.well-known/oauth-authorization-server` aliases and CORS headers on `401`/`403` challenges so Claude and ChatGPT could connect smoothly.
+- **Next on my own:** Connect Stockroom's MCP server to real Neon relational PostgreSQL schemas (`1NF`–`3NF`), Hyperdrive connection pooling, and Forced Row-Level Security across steps 5 and 6.
