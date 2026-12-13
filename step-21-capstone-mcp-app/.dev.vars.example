@@ -1,0 +1,11 @@
+# Copy to .dev.vars for local development only (NEVER commit .dev.vars).
+BETTER_AUTH_SECRET=replace-with-random-32-byte-hex-secret
+CONFIRMATION_SECRET=replace-with-a-separate-random-32-byte-hex-secret
+
+# Production Neon branch owner & least-privilege connector URLs (`neondb`)
+DATABASE_URL=postgresql://neondb_owner:PASSWORD@ep-your-prod-endpoint.us-east-2.aws.neon.tech/neondb?sslmode=require
+APP_DATABASE_URL=postgresql://stockroom_app:PASSWORD@ep-your-prod-endpoint.us-east-2.aws.neon.tech/neondb?sslmode=require
+
+# Optional: Workers AI REST embedding for `npm run embed` (falls back to EMBED_MODE=test if unset)
+CLOUDFLARE_ACCOUNT_ID=your-cloudflare-account-id
+WORKERS_AI_API_TOKEN=your-workers-ai-api-token

@@ -1,0 +1,46 @@
+{
+  "expectedThreshold": 0.55,
+  "cases": [
+    {
+      "id": "R01",
+      "orgId": "org_alnoor_demo",
+      "query": "What is the refund rule for damaged leaking cooking oil tins?",
+      "expectAbstain": false,
+      "expectedCitation": "returns-and-damage.md:3"
+    },
+    {
+      "id": "R02",
+      "orgId": "org_alnoor_demo",
+      "query": "Can opened retail seals be returned without manufacturer recall?",
+      "expectAbstain": false,
+      "expectedCitation": "returns-and-damage.md:5"
+    },
+    {
+      "id": "R03",
+      "orgId": "org_alnoor_demo",
+      "query": "Do high-value purchase orders above $500 require manager sign-off approval?",
+      "expectAbstain": false,
+      "expectedCitation": "delivery-sla.md:4"
+    },
+    {
+      "id": "R04",
+      "orgId": "org_alnoor_demo",
+      "query": "At what chilled temperature must dairy clarified ghee cartons arrive?",
+      "expectAbstain": false,
+      "expectedCitation": "delivery-sla.md:5"
+    },
+    {
+      "id": "R05",
+      "orgId": "org_alnoor_demo",
+      "query": "What is the company maternity leave and holiday flight bonus?",
+      "expectAbstain": true
+    },
+    {
+      "id": "R06",
+      "orgId": "org_crescent_demo",
+      "query": "What is the refundable wooden crate pallet deposit returned within 30 days?",
+      "expectAbstain": false,
+      "expectedCitation": "returns-and-damage.md:4"
+    }
+  ]
+}
