@@ -50,9 +50,55 @@ jobs:
           npm run eval:retrieval
           npm run evals
 
+  verify-postgres-rls:
+    name: Real PostgreSQL 16 + pgvector RLS Matrix
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: neondb
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    defaults:
+      run:
+        working-directory: step-21-capstone-mcp-app
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/neondb
+      APP_DATABASE_URL: postgresql://stockroom_app:stockroom_ci_pw@localhost:5432/neondb
+      EMBED_MODE: test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: step-21-capstone-mcp-app/package-lock.json
+
+      - name: Install dependencies cleanly
+        run: npm ci
+
+      - name: Create least-privilege role, migrate, seed, embed & verify Forced RLS
+        run: |
+          npm run role:create
+          npm run db:migrate
+          npm run db:seed
+          npm run embed
+          npm run db:verify-rls
+
   deploy-staging:
     name: Deploy to Staging
-    needs: verify
+    needs: [verify, verify-postgres-rls]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.ENABLE_STEP21_DEPLOY == 'true'
     runs-on: ubuntu-latest
     environment: staging

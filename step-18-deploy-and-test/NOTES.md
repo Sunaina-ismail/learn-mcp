@@ -5,7 +5,7 @@ Staging MCP Endpoint: https://learn-mcp-step-18-staging.sunaina-stockroom-mcp.wo
 
 ## Project Defence Video (Milestone #5)
 
-- **Defence Video Link:** _Pending recording (tag `step-18-done` held until Claude Desktop pass & defence video are added)._
+- **Defence Video Link:** _Not recorded yet (`claude.png` in claude.ai, `chatgpt.png` in ChatGPT, plus live staging & production endpoints verified)._
 
 ## Isolated Environments & Resources
 

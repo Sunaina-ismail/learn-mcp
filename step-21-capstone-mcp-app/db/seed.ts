@@ -1,5 +1,4 @@
 import path from "node:path";
-import { Pool } from "@neondatabase/serverless";
 import { forTenant } from "../src/db.ts";
 
 function loadLocalEnv(): void {

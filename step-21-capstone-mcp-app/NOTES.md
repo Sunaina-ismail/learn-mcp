@@ -5,7 +5,7 @@ Staging MCP URL: `https://learn-mcp-step-21-staging.sunaina-capstone.workers.dev
 
 ## Videos (Required Deliverables)
 - **3-Minute Demo Video Link:** https://www.loom.com/share/9e78b066a43f4643b8f2ee634d62bcd2 (`2m 45s`, public Loom)
-- **Project Defence Video Link (up to 10 min):** _Pending recording after final checks._
+- **Project Defence Video Link (up to 10 min):** _Not recorded yet._
 
 ---
 
