@@ -90,8 +90,8 @@ After reading *Sell the work, not the software* and the following three pages: I
   - `npx vitest run --no-file-parallelism` -> `9/9` test files, `64/64` tests PASS (`0` skipped: `test/index.test.ts`, `tests/security/hardening.test.ts`, `tests/security/confirmation-and-auth.test.ts`, `tests/tenancy/isolation.test.ts`, `tests/unit/embeddings-and-retrieval.test.ts`, `tests/unit/imports-and-csv.test.ts`, `tests/unit/tenancy-company-and-audit.test.ts`, `tests/unit/user-state-and-workflows.test.ts`, `tests/unit/mcp-endpoints-and-widgets.test.ts`).
   - `npm run eval:retrieval` -> `6/6` PASS (`5` exact `(doc:line)` citations, `1` abstention).
   - `npm run evals` -> `25/25` prompt-to-server-tool alignment PASS (`evals/prompts.json`).
-  - `npm run db:verify-rls` -> PASS on both Production & Staging Neon branches across all 12 Forced-RLS tables + immutable `stock_movements`/`audit_logs` checks.
-  - **Live Endpoints:** Staging `PRM=200 / MCP=401` (`6c864d3a`), Production `PRM=200 / MCP=401` (`70823ded`).
+  - `npm run db:verify-rls` -> PASS on Production & Staging Neon branches AND automated in CI (`.github/workflows/step-21-ci.yml` `verify-postgres-rls` job using `pgvector/pgvector:pg16`: `role:create -> db:migrate -> db:seed -> embed -> db:verify-rls`) across all 12 Forced-RLS tables + immutable `stock_movements`/`audit_logs` checks.
+  - **Live Endpoints (verified `2026-12-14`):** Staging `PRM=200 / MCP=401` (`6c864d3a`), Production `PRM=200 / MCP=401 / OAuth AS=200` (`70823ded`).
 - **25-Prompt Live Client Evals (`claude.ai`, `ChatGPT`):**
   - **25 / 25 Prompts Verified Live** (`P01–P25`, recorded honestly in [`evals/results.md`](./evals/results.md)) across **16 Distinct Live Screenshots** (`claude.png` – `claude-8.png`, `chatgpt.png` – `chatgpt-8.png`, verified `16/16` unique SHA-256 hashes):
     - Widgets: `InventoryDashboard` (`claude.png`, `chatgpt.png`), `StockTable` (`claude-2.png`, `chatgpt-2.png`), `ReorderForm` (`claude-3.png`, `chatgpt-3.png`), sealed confirmation & `PurchaseOrderCard` (`claude-4.png`, `claude-5.png`, `chatgpt-4.png`, `claude-7.png`, `chatgpt-7.png`).
