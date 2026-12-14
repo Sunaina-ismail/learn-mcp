@@ -37,9 +37,9 @@ Staging MCP Endpoint: https://learn-mcp-step-18-staging.sunaina-stockroom-mcp.wo
 - `bash scripts/check-architecture.sh` -> All 6 architecture boundary checks passed.
 - `npm run typecheck` -> Exit code `0`.
 - `npx vitest run --no-file-parallelism` -> `3 passed (3)` files, `13 passed (13)` tests.
-- Live probes: `Staging PRM:200 MCP:401 | Prod PRM:200 MCP:401`.
+- Live probes (verified `2026-12-14`): `Staging PRM=200 MCP=401 | Prod PRM=200 MCP=401 AS=200`.
 - **Practice Rollback (Staging):** Deployed version `dccd1272-a2ee-47ed-a2e7-f9bca6731f63` to `learn-mcp-step-18-staging`, then ran `npx wrangler rollback --env staging --yes --message "Practice rollback drill for Step 18"` -> `SUCCESS Worker Version d2117245-1c9a-488d-9e71-0485bd728bd0 has been deployed to 100% of traffic.`
-- **Cross-Client Verification (`67ulyE838jqc0cgOVOIKgxD2AtIQiAXl`):** Verified live in **claude.ai** (`claude.png`) and **ChatGPT** (`chatgpt.png`) across all widgets (`OrdersTable`, `SalesChart`, `OrderForm`, `TaskStatus`, `EventsFeed`), confirmation gates, grounded policy abstention, and `list_audit_logs`. (`Claude Desktop` pass will be added once installed locally.)
+- **Cross-Client Verification (`67ulyE838jqc0cgOVOIKgxD2AtIQiAXl`):** Verified live in **claude.ai** (`claude.png`) and **ChatGPT** (`chatgpt.png`) across all widgets (`OrdersTable`, `SalesChart`, `OrderForm`, `TaskStatus`, `EventsFeed`), confirmation gates, grounded policy abstention, and `list_audit_logs`.
 
 ---
 
