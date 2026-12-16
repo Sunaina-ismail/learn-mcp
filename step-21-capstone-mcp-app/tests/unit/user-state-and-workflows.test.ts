@@ -26,7 +26,12 @@ vi.mock("../../src/db", async () => {
 });
 
 import { getUserStateStub, WRITE_RATE_LIMIT_MAX, READ_RATE_LIMIT_MAX, EMBEDDING_RATE_LIMIT_MAX, DRAFT_IDLE_TTL_MS } from "../../src/user-state";
-import { PurchaseOrderApprovalWorkflow, PO_DECISION_EVENT_TYPE, PO_DELIVERY_EVENT_TYPE } from "../../src/workflows";
+import {
+  isWaitForEventTimeoutError,
+  PO_DECISION_EVENT_TYPE,
+  PO_DELIVERY_EVENT_TYPE,
+  PurchaseOrderApprovalWorkflow,
+} from "../../src/workflows";
 import type { TenantContext } from "../../src/tenant";
 
 const TENANT_A: TenantContext = {
@@ -281,5 +286,36 @@ describe("UserState Durable Object & PurchaseOrderApprovalWorkflow", () => {
     );
     expect(overdue).toEqual({ status: "overdue_reminder_recorded", poId: "po_overdue" });
     expect(sqlCalls.some((c) => c.sql.includes("reminder_sent_at = NOW()"))).toBe(true);
+  });
+
+  it("re-throws non-timeout waitForEvent errors instead of cancelling an active PO", async () => {
+    expect(isWaitForEventTimeoutError(new Error("Workflow waitForEvent timed out"))).toBe(true);
+    expect(isWaitForEventTimeoutError(new Error("D1 connection reset"))).toBe(false);
+
+    sqlCalls.length = 0;
+    await expect(
+      runPoWorkflow(
+        {
+          payload: {
+            envelope: { orgId: TENANT_A.orgId, userId: "user_creator_a", requestId: "req_6" },
+            poId: "po_transient",
+          },
+          instanceId: "wf_inst_6",
+          workflowName: "learn-mcp-step-21-po-approval",
+          timestamp: new Date(),
+        },
+        {
+          async do<T>(_name: string, fn: () => Promise<T>): Promise<T> {
+            return fn();
+          },
+          async waitForEvent(): Promise<never> {
+            throw new Error("Transient RPC failure");
+          },
+          async sleep() {},
+          async sleepUntil() {},
+        },
+      ),
+    ).rejects.toThrow("Transient RPC failure");
+    expect(sqlCalls.some((c) => c.sql.includes("status = 'cancelled'"))).toBe(false);
   });
 });

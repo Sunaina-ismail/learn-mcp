@@ -33,12 +33,56 @@ async function main(): Promise<void> {
 
   const apiKey = process.env.ANTHROPIC_API_KEY?.trim();
   const mcpUrl = process.env.MCP_SERVER_URL?.trim();
+  const mcpToken = process.env.MCP_BEARER_TOKEN?.trim();
   if (!apiKey || !mcpUrl) {
     console.log("ANTHROPIC_API_KEY or MCP_SERVER_URL not set; skipping live Claude API connector pass.");
     return;
   }
 
-  console.log(`Live MCP connector evaluation endpoint configured: ${mcpUrl}`);
+  let livePassed = 0;
+  for (const p of prompts) {
+    const response = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+        "anthropic-beta": "mcp-client-2025-11-20",
+      },
+      body: JSON.stringify({
+        model: process.env.ANTHROPIC_EVAL_MODEL?.trim() || "claude-sonnet-4-20250514",
+        max_tokens: 512,
+        messages: [{ role: "user", content: p.prompt }],
+        mcp_servers: [
+          {
+            type: "url",
+            url: mcpUrl,
+            name: "stockroom-inventory",
+            ...(mcpToken ? { authorization_token: mcpToken } : {}),
+          },
+        ],
+      }),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Claude API MCP eval failed on ${p.id} (${response.status}): ${await response.text()}`);
+    }
+
+    const body = (await response.json()) as {
+      content?: Array<{ type: string; name?: string }>;
+    };
+    const calledTools = (body.content ?? [])
+      .filter((block) => block.type === "mcp_tool_use" && typeof block.name === "string")
+      .map((block) => block.name!);
+    const matched = calledTools.includes(p.expectedTool);
+    if (matched) livePassed += 1;
+    console.log(`[${matched ? "PASS" : "FAIL"}] ${p.id}: expected=${p.expectedTool}, called=${calledTools.join(",") || "none"}`);
+  }
+
+  console.log(`\nLive Claude API MCP connector evaluation: ${livePassed}/${prompts.length} passed.`);
+  if (livePassed < prompts.length) {
+    process.exitCode = 1;
+  }
 }
 
 main().catch((err) => {

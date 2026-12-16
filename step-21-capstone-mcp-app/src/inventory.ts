@@ -26,6 +26,7 @@ export interface SupplierSummary {
   phone: string;
   leadTimeDays: number;
   paymentTerms: string;
+  notes: string;
   isActive: boolean;
 }
 
@@ -215,10 +216,11 @@ export async function listSuppliers(
       phone: string;
       lead_time_days: number;
       payment_terms: string;
+      notes: string;
       is_active: boolean;
     }>(
       `
-      SELECT supplier_id, supplier_name, contact_name, email, phone, lead_time_days, payment_terms, is_active
+      SELECT supplier_id, supplier_name, contact_name, email, phone, lead_time_days, payment_terms, notes, is_active
       FROM public.suppliers
       WHERE org_id = $1
       ORDER BY supplier_name ASC
@@ -233,6 +235,7 @@ export async function listSuppliers(
       phone: r.phone,
       leadTimeDays: Number(r.lead_time_days),
       paymentTerms: r.payment_terms,
+      notes: r.notes ? wrapUntrustedText("supplier.notes", r.notes) : "",
       isActive: Boolean(r.is_active),
     }));
   });
@@ -995,6 +998,10 @@ export async function decidePurchaseOrder(
   }
 
   return routeForTenant(routerEnv, tenant, async (db) => {
+    await db.query(
+      `SELECT po_id FROM public.purchase_orders WHERE org_id = $1 AND po_id = $2 FOR UPDATE`,
+      [tenant.orgId, poId.trim()],
+    );
     const existing = await fetchPurchaseOrderInTx(db, tenant.orgId, poId.trim());
     if (!existing) {
       return { ok: false as const, error: `Purchase order "${poId}" not found in "${tenant.orgName}".` };
@@ -1032,6 +1039,10 @@ export async function receivePoDelivery(
   note?: string,
 ) {
   return routeForTenant(routerEnv, tenant, async (db) => {
+    await db.query(
+      `SELECT po_id FROM public.purchase_orders WHERE org_id = $1 AND po_id = $2 FOR UPDATE`,
+      [tenant.orgId, poId.trim()],
+    );
     const existing = await fetchPurchaseOrderInTx(db, tenant.orgId, poId.trim());
     if (!existing) {
       return { ok: false as const, error: `Purchase order "${poId}" not found in "${tenant.orgName}".` };

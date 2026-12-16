@@ -11,6 +11,13 @@ import { resolveTenantContext, type TenantEnvelope } from "./tenant";
 export const PO_DECISION_EVENT_TYPE = "po-decision";
 export const PO_DELIVERY_EVENT_TYPE = "po-delivery";
 
+export function isWaitForEventTimeoutError(error: unknown): boolean {
+  if (!error) return false;
+  const name = error instanceof Error ? error.name : "";
+  const message = error instanceof Error ? error.message : String(error);
+  return name === "WorkflowTimeoutError" || /timeout|timed\s*out/i.test(`${name} ${message}`);
+}
+
 export interface PoWorkflowParams {
   readonly envelope: TenantEnvelope;
   readonly poId: string;
@@ -59,7 +66,10 @@ export class PurchaseOrderApprovalWorkflow extends WorkflowEntrypoint<Env, PoWor
         { type: PO_DECISION_EVENT_TYPE, timeout: "7 days" },
       );
       decision = ev.payload;
-    } catch {
+    } catch (error) {
+      if (!isWaitForEventTimeoutError(error)) {
+        throw error;
+      }
       await step.do("expire-unapproved-po", async () => {
         const connStr = resolveWorkerConnectionString(routerEnv);
         if (!connStr) return;
@@ -135,7 +145,10 @@ export class PurchaseOrderApprovalWorkflow extends WorkflowEntrypoint<Env, PoWor
         timeout: "5 days",
       });
       return { status: "received", poId };
-    } catch {
+    } catch (error) {
+      if (!isWaitForEventTimeoutError(error)) {
+        throw error;
+      }
       await step.do("flag-overdue-delivery-reminder", async () => {
         const connStr = resolveWorkerConnectionString(routerEnv);
         if (!connStr) return;

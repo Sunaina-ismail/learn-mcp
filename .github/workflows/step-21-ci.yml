@@ -88,13 +88,14 @@ jobs:
       - name: Install dependencies cleanly
         run: npm ci
 
-      - name: Create least-privilege role, migrate, seed, embed & verify Forced RLS
+      - name: Create least-privilege role, migrate, seed, embed, verify Forced RLS & run Postgres Vitest suite
         run: |
           npm run role:create
           npm run db:migrate
           npm run db:seed
           npm run embed
           npm run db:verify-rls
+          npx vitest run --project postgres --no-file-parallelism
 
   deploy-staging:
     name: Deploy to Staging
